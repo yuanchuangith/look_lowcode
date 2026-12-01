@@ -76,7 +76,7 @@ export async function getPageSchema(ctx, apiPrefix, q) {
     };
     let schema = await fetchOnce();
     let err = detectPlatformError(schema);
-    for (const delayMs of [500, 1500, 3000]) {
+    for (const delayMs of (ctx.noSchemaRetry ? [] : [500, 1500, 3000])) {
         if (!err)
             break;
         // 永久错误（coreErr:000002 页面已删）重试永不恢复：立即失败，不烧退避时间
@@ -94,6 +94,9 @@ export async function getPageSchema(ctx, apiPrefix, q) {
 /** 页面规则列表：路径参数用 route（实测 route 与 pageId 均可，route 是权威标识） */
 export async function getBizflows(ctx, apiPrefix, appId, route) {
     const resp = await platformGet(ctx, apiPrefix, `/api/bizflows/${appId}/${route}`);
+    if (ctx.strictBizflows && !Array.isArray(resp?.data)) {
+        throw Object.assign(new Error('页面动作目录返回格式无效。'), { code: 'LIVE_PAGE_ACTIONS_UNAVAILABLE' });
+    }
     return resp?.data ?? [];
 }
 /** 编排设计数据（jsCode/csharpCode 真正所在，Task 2 实测收敛） */

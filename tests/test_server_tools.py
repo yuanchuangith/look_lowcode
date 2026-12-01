@@ -87,15 +87,15 @@ class ServerToolRegistrationTests(unittest.TestCase):
         self.assertFalse(signature.parameters["include_generated_csharp"].default)
         self.assertEqual(20, signature.parameters["max_nodes"].default)
 
-    def test_local_stdio_has_44_tools_and_http_factory_has_16(self) -> None:
+    def test_local_stdio_has_45_tools_and_http_factory_has_16(self) -> None:
         self.assertEqual(16, len(MCP_TOOLS))
         self.assertEqual(5, len(LOCAL_CPM_TOOLS))
         self.assertEqual(7, len(LOCAL_SCHEMA_TOOLS))
-        self.assertEqual(7, len(LOCAL_SOURCE_TOOLS))
+        self.assertEqual(8, len(LOCAL_SOURCE_TOOLS))
         self.assertEqual(6, len(LOCAL_GRAPH_TOOLS))
         self.assertEqual(2, len(LOCAL_HANDOFF_TOOLS))
         self.assertEqual(1, len(LOCAL_SETTINGS_TOOLS))
-        self.assertEqual(44, len(create_mcp()._tool_manager._tools))
+        self.assertEqual(45, len(create_mcp()._tool_manager._tools))
         self.assertEqual(
             16,
             len(create_mcp(include_local_cpm=False, include_local_schema=False, include_local_source=False, include_local_graph=False, include_local_handoff=False, include_local_settings=False)._tool_manager._tools),

@@ -62,12 +62,16 @@ class FixtureDatabase:
         rows = [row for row in rows if row["ref_id"] == params["ref_id"]]
         if "design_id" in params:
             rows = [row for row in rows if row["design_id"] == params["design_id"]]
+        if "published" in params:
+            rows = [row for row in rows if bool(row["is_publish"]) == bool(params["published"])]
         if "AND `isDeleted`=0" in sql:
             rows = [row for row in rows if not row["is_deleted"]]
         rows.sort(key=lambda row: row["design_id"])
         rows.sort(key=lambda row: row["is_deleted"])
         rows.sort(key=lambda row: row["created_time"], reverse=True)
         rows.sort(key=lambda row: row["modified_time"], reverse=True)
+        if sql.endswith("LIMIT 1"):
+            rows = rows[:1]
         result = []
         for row in rows:
             item = {key: row[key] for key in ("design_id", "ref_id", "is_publish", "is_deleted", "modified_time", "created_time")}

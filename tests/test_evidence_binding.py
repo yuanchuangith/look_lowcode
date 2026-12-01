@@ -1,0 +1,94 @@
+from __future__ import annotations
+
+import unittest
+from unittest.mock import Mock
+
+from gxp_core.canvas import CanvasInspector
+from gxp_core.service import GxpReadonlyService
+
+
+class EvidenceBindingTests(unittest.TestCase):
+    def setUp(self):
+        self.service = object.__new__(GxpReadonlyService)
+        self.service.repository = Mock()
+        self.service.inspector = CanvasInspector()
+        self.service._evidence_scope = {"database_scope": "a" * 64, "project_id": "a" * 64,
+            "environment": "development", "app_id": "app", "site_out_id": "site", "activation_id": "activation"}
+        self.page = {"route": "job-task", "page_id": "page-id", "out_id": "page-out", "application_id": "app"}
+        self.action = {"ref_id": "ref", "action_code": "ACTION01", "page_id": "page-id", "application_id": "app"}
+        self.repository = self.service.repository
+        self.repository.resolve_pages.return_value = [self.page]
+        self.repository.resolve_action.return_value = [self.action]
+        self.repository.list_page_actions.return_value = [self.action]
+        self.repository.load_design.return_value = {"design_id": "design-id", "version": "published", "data_sha256": "b" * 64,
+            "csharp_sha256": "c" * 64, "metadata": self.action, "data_json": {"actionData": []}}
+
+    def test_mismatched_database_blocks_page_action_and_record_queries(self):
+        wrong = {"database_scope": "d" * 64}
+        calls = [self.service.list_page_actions("job-task", expected_binding=wrong),
+                 self.service.inspect_action("ACTION01", expected_binding=wrong),
+                 self.service.inspect_control_flow("ACTION01", expected_binding=wrong),
+                 self.service.get_records("business", filters=[], expected_binding=wrong)]
+        for result in calls:
+            self.assertEqual("evidence_binding_mismatch", result["status"])
+            self.assertEqual(["database_scope"], result["mismatched_fields"])
+        self.assertEqual([], self.repository.mock_calls)
+
+    def test_page_identity_reused_into_action_and_wrong_page_blocks_design_load(self):
+        expected = {**self.service._evidence_scope, "route": "job-task", "page_id": "page-id", "page_out_id": "page-out",
+                    "source_kind": "cpm_snapshot", "artifact_role": "draft", "data_version_id": "draft-version"}
+        result = self.service.list_page_actions("job-task", expected_binding=expected)
+        self.repository.resolve_pages.assert_called_once_with("job-task", application_id="app")
+        self.repository.list_page_actions.assert_called_once_with(self.page, limit=50, strict_application=True)
+        action_binding = result["actions"][0]["evidence_binding"]
+        result = self.service.inspect_action("ACTION01", expected_binding=action_binding)
+        self.assertEqual("published", result["evidence_binding"]["artifact_role"])
+        self.assertEqual("page-out", result["evidence_binding"]["page_out_id"])
+        self.repository.load_design.reset_mock()
+        self.repository.resolve_pages.return_value = [{**self.page, "page_id": "other-id", "route": "other", "out_id": "other-out"}]
+        blocked = self.service.inspect_action("ACTION01", expected_binding=action_binding)
+        self.assertEqual("evidence_binding_mismatch", blocked["status"])
+        self.assertIn("page_id", blocked["unverified_fields"])
+        self.repository.load_design.assert_not_called()
+
+    def test_current_binding_does_not_fall_back_to_historical_design(self):
+        binding = self.service.inspect_control_flow("ACTION01")["evidence_binding"]
+        self.repository.load_design.reset_mock()
+        self.repository.load_design.return_value.update(design_id="new-design", data_sha256="e" * 64)
+        result = self.service.inspect_control_flow("ACTION01", design_id=binding["design_id"], expected_binding=binding)
+        self.assertEqual("evidence_binding_mismatch", result["status"])
+        self.assertIsNone(self.repository.load_design.call_args.kwargs["design_id"])
+        self.assertFalse(self.repository.load_design.call_args.kwargs["include_deleted"])
+
+    def test_database_record_scope_does_not_join_same_table_on_wrong_row(self):
+        self.repository.get_records.return_value = {"rows": []}
+        filters = [{"field": "id", "value": "qual-001"}]
+        first = self.service.get_records("business", filters=filters)
+        binding = first["evidence_binding"]
+        self.assertEqual("records", binding["artifact_role"])
+        self.assertNotIn("qual-001", str(binding))
+        self.repository.get_records.reset_mock()
+        wrong = self.service.get_records("business", filters=[{"field": "id", "value": "qual-002"}], expected_binding=binding)
+        self.assertEqual(["record_scope_sha256"], wrong["mismatched_fields"])
+        self.repository.get_records.assert_not_called()
+        same = self.service.get_records("business", filters=filters, expected_binding=binding)
+        self.assertEqual(binding, same["evidence_binding"])
+
+    def test_declared_record_key_checks_values_and_distinguishes_cardinality(self):
+        record_identity = {"entity_type": "qualification", "key_fields": ["qualification_id", "version"]}
+        filters = [{"field": "qualification_id", "value": "q1"}, {"field": "version", "value": "01"}]
+        self.repository.get_records.return_value = {"row_count": 1, "truncated": True, "rows": [{}]}
+        result = self.service.get_records("qualification", filters=filters, record_identity=record_identity, limit=1)
+        self.assertEqual("multiple_matches", result["record_identity_status"]["status"])
+        self.assertEqual(2, result["record_identity_status"]["matched_at_least"])
+        self.repository.get_records.return_value["truncated"] = False
+        exact = self.service.get_records("qualification", filters=filters, record_identity=record_identity)
+        self.assertEqual("single_match_for_key", exact["record_identity_status"]["status"])
+        self.assertEqual(result["evidence_binding"]["record_key_sha256"], exact["evidence_binding"]["record_key_sha256"])
+        additional = self.service.get_records("qualification", filters=filters + [{"field": "person", "value": "p1"}],
+                                              record_identity=record_identity)
+        self.assertEqual("single_match_with_additional_filters", additional["record_identity_status"]["status"])
+        self.repository.get_records.reset_mock()
+        with self.assertRaisesRegex(ValueError, "version requires one non-empty equality filter"):
+            self.service.get_records("qualification", filters=filters[:1], record_identity=record_identity)
+        self.repository.get_records.assert_not_called()

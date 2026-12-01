@@ -8,7 +8,7 @@
 
 | 位置 | 开发职责 |
 | --- | --- |
-| [mcp/server.py](mcp/server.py) | 本地 stdio 工具注册、参数与响应边界；当前 44 个工具 |
+| [mcp/server.py](mcp/server.py) | 本地 stdio 工具注册、参数与响应边界；当前 45 个工具 |
 | [mcp/http_server.py](mcp/http_server.py) | HTTP 入口，只注册 16 个 Look 工具，不开放本机扩展 |
 | [mcp/gxp_core/service.py](mcp/gxp_core/service.py) | 动作、副本、画布、诊断与交接的服务编排 |
 | [mcp/gxp_core/repository.py](mcp/gxp_core/repository.py)、[sql_guard.py](mcp/gxp_core/sql_guard.py) | 业务库只读访问、SQL 校验与查询限制 |
@@ -52,7 +52,9 @@
 
 CPM 查询刷新失败时仅在旧快照结构可用的情况下返回显式陈旧候选；缺旧快照仍报错。源码层失败只保留健康层；不得用旧索引位置说明当前源码。离线成对测量见[缓存基准](docs/diagnostic-cache-benchmark-20261027.json)，跨库验收另见 Write 的本次交付报告。
 
-CPM 表单拉取先经 `/api/app_info` 获取当前开发版本并核对应用/站点，再把同一 `dataVersionId` 传给页面清单和结构请求；明确 `isOfficialPreview=false`，不在缺版本时回落到发布。每页 `page-meta.json.designSource` 记录来源；旧来源基线必须先全量刷新，降级保留旧页时保留原来源。显式 `refresh_cpm_snapshot` 默认跳过TTL，普通快照查询仍按TTL复用。验证入口为 `vendor/cpm-cli` 下 `npm test`（含已保存未发布后单页重拉），及 `test_cpm_snapshot.py`。
+CPM 搜索和单页检查默认只读本地快照。TTL 标记候选是否陈旧。显式 `refresh_cpm_snapshot` 默认跳过 TTL，同一范围已有刷新时回传状态。要立即复核单页开发草稿，`inspect_page_snapshot(source="live_draft")` 用当前绑定项目和预先建立的 CPM 会话，先校验精确页面身份，再复用 `/api/app_info`、页面 Schema 和按需动作目录。CLI 请求有时限。草稿证据记录 `dataVersionId` 和应用、站点。验证入口为 `vendor/cpm-cli` 下 `npm test`，以及 `test_cpm_snapshot.py` 和 `test_evidence_binding.py`。
+
+`0.5.11` 的精确页面、动作副本和记录读取可返回 `evidence_binding`。后续读取通过 `expected_binding` 核对相同作用域，动作副本绑定可直接传入 Write `0.1.77`。在两个源码仓库并列时运行 `python scripts/replay_workflow_acceptance.py`，可用固定夹具复测绑定不匹配、发布漂移、交接减量和第一轮业务场景。实际浏览器签名前阻断和数据库查询匹配需在相应运行环境验证。
 
 在仓库根目录运行。`run_tests.py` 优先使用已安装的 Look Python 环境，否则使用当前 Python；需要已具备 [requirements.txt](requirements.txt) 依赖。它设置模块路径，默认强制关闭真实数据库测试，即使外部设置了 `GXP_LIVE_TEST=1`；只有显式 `--live` 才启用在线只读检查。
 

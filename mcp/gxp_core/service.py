@@ -1,16 +1,17 @@
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from .canvas import CanvasInspector
-from .config import ConfigurationError, default_config_path
+from .config import ConfigurationError, DatabaseConfig, default_config_path
 from .db import ReadOnlyDatabase
 from .diagnostics import DiagnosticEngine, parse_dynamic_exception
 from .conversation import conversation_context
 from .repository import DesignNotFound, GxpRepository
 from .source_hints import build_source_hints
 from .canvas_references import select_groups
-from .canvas_budget import canvas_payload, node_value_page, response_limit
+from .canvas_budget import batch_parameter_read, canvas_payload, node_value_page, response_limit
 from .canvas_batch import batch_version_drift, inspect_action_batch, validate_batch_request
 from .canvas_evidence import scoped_csharp
 from .diagnostic_output import diagnostic_page, filter_summary, exception_summary
@@ -19,14 +20,56 @@ from .call_flow import expand_calls
 from .business_logic_graph import BusinessLogicGraphError, GraphValidationError
 from .business_graph_store import BusinessGraphStore as BusinessLogicGraphStore
 from .edit_handoff import export_handoff, read_handoff
+from .publication_evidence import verify_publication
+from .evidence_binding import (DESIGN_KEYS, PAGE_KEYS, RECORD_KEYS, SCOPE_KEYS, declared_record_key,
+                               mismatch, page_binding, project_binding, record_scope, text_values)
+from gxp_project_context import get_context
 
 
 class GxpReadonlyService:
     def __init__(self, database: ReadOnlyDatabase | None = None):
-        self.database = database or ReadOnlyDatabase()
+        if database is None:
+            context = get_context(role="look")
+            config = DatabaseConfig.from_dict(dict(context.database_configs["look"])) if context and context.managed else None
+            database = ReadOnlyDatabase(config)
+        self.database = database
         self.repository = GxpRepository(self.database)
         self.inspector = CanvasInspector()
         self.diagnostics = DiagnosticEngine(self.repository, self.inspector)
+        self._evidence_scope = project_binding(getattr(self.database, "config", None))
+
+    def _scope(self):
+        return getattr(self, "_evidence_scope", {})
+
+    def _bind_action(self, action, expected):
+        bound = {**self._scope(), "source_kind": "database_design", "action_ref_id": str(action["ref_id"])}
+        actual_app = action.get("application_id")
+        bound.update(text_values({"app_id": actual_app}))
+        if actual_app != self._scope().get("app_id"):
+            bound.pop("site_out_id", None)
+        if not actual_app:
+            bound.pop("app_id", None)
+        expected = expected or {}
+        locator = next((expected[key] for key in ("page_id", "route", "page_out_id") if key in expected), None)
+        if locator:
+            app_id = expected.get("app_id") or actual_app
+            pages = self.repository.resolve_pages(locator, **({"application_id": app_id} if app_id else {}))
+            if len(pages) == 1 and actual_app and pages[0].get("application_id") == actual_app:
+                page = pages[0]
+                if action.get("page_id") in {page.get("page_id"), page.get("route"), page.get("out_id")}:
+                    bound = page_binding(bound, page, source_kind="database_design")
+        return bound, mismatch(expected, bound, PAGE_KEYS | {"action_ref_id"})
+
+    @staticmethod
+    def _bind_design(binding, design, expected, at_time):
+        version = design.get("version")
+        role = "historical_published" if version == "published" and (at_time or design.get("is_deleted")) else version
+        bound = {**binding, **text_values({"artifact_role": role,
+                  **{key: design.get(key) for key in ("design_id", "data_sha256", "csharp_sha256")}})}
+        checks_design_role = expected and (DESIGN_KEYS.intersection(expected) or (
+            "artifact_role" in expected and not expected.get("source_kind", "").startswith("cpm_")))
+        keys = DESIGN_KEYS | ({"artifact_role"} if checks_design_role else set())
+        return bound, mismatch(expected, bound, keys)
 
     def export_edit_handoff(self, identifier: str, targets: list[dict[str, str]], change_spec: dict[str, Any], diagnosis_source: dict[str, str], *, record_kind: str = "edit_snapshot") -> dict[str, Any]:
         return export_handoff(self, identifier, targets, change_spec, diagnosis_source, record_kind=record_kind)
@@ -170,6 +213,7 @@ class GxpReadonlyService:
             "query": query,
             "matches": matches,
             "count": len(matches),
+            "evidence_binding": self._scope(),
             "selection_rule": (
                 "Prefer an exact Route, Id or OutId. Otherwise confirm the localized display "
                 "name before calling list_page_actions. Chinese fuzzy results are bounded and "
@@ -178,10 +222,19 @@ class GxpReadonlyService:
         }
 
     def list_page_actions(
-        self, page_identifier: str, *, limit: int = 50
+        self, page_identifier: str, *, limit: int = 50, expected_binding: dict | None = None
     ) -> dict[str, Any]:
-        pages = self.repository.resolve_pages(page_identifier)
+        if blocked := mismatch(expected_binding, self._scope(), SCOPE_KEYS):
+            return blocked
+        expected = expected_binding or {}
+        app_id = expected.get("app_id")
+        pages = self.repository.resolve_pages(page_identifier, **({"application_id": app_id} if app_id else {}))
         if len(pages) != 1:
+            if expected_binding and PAGE_KEYS.intersection(expected_binding):
+                return mismatch(expected_binding, self._scope(), PAGE_KEYS) or {
+                    "ok": False, "status": "evidence_binding_mismatch", "error_code": "evidence_binding_mismatch",
+                    "mismatched_fields": [], "unverified_fields": ["page_id"],
+                }
             candidates = (
                 self.repository.search_pages(page_identifier, limit=min(limit, 20))
                 if not pages
@@ -199,13 +252,19 @@ class GxpReadonlyService:
                 ),
             }
         page = pages[0]
-        actions = self.repository.list_page_actions(page, limit=limit)
+        binding = page_binding(self._scope(), page)
+        if blocked := mismatch(expected_binding, binding, PAGE_KEYS):
+            return blocked
+        actions = self.repository.list_page_actions(page, limit=limit, **({"strict_application": True} if expected_binding and binding.get("app_id") else {}))
+        actions = [{**action, "evidence_binding": {**binding, "action_ref_id": action["ref_id"]}}
+                   if action.get("ref_id") and action.get("application_id") == binding.get("app_id") else action for action in actions]
         return {
             "page_identifier": page_identifier,
             "resolution_status": "unique",
             "page": page,
             "actions": actions,
             "count": len(actions),
+            "evidence_binding": binding,
             "selection_rule": (
                 "Use the action display name together with its code and RefId; do not infer a "
                 "subform action from the page name alone."
@@ -253,7 +312,17 @@ class GxpReadonlyService:
         *,
         include_deleted: bool = False,
         include_history: bool = False,
+        expected_saved: dict[str, Any] | None = None,
+        expected_binding: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        if blocked := mismatch(expected_binding, self._scope(), SCOPE_KEYS):
+            return blocked
+        if blocked := mismatch(expected_binding, {"action_ref_id": ref_id}, {"action_ref_id"}):
+            return blocked
+        action = self.repository.action_metadata(ref_id)
+        binding, blocked = self._bind_action(action, expected_binding)
+        if blocked:
+            return blocked
         include_history = bool(include_history or include_deleted)
         versions = self.repository.get_design_versions(
             ref_id, include_deleted=include_history, include_content=False
@@ -277,11 +346,18 @@ class GxpReadonlyService:
             None,
         )
         current = [item for item in (current_published, current_draft) if item]
+        if expected_binding and DESIGN_KEYS.intersection(expected_binding):
+            expected_role = expected_binding.get("artifact_role", "published")
+            copy = next((item for item in current if item.get("version") == expected_role), {})
+            _, blocked = self._bind_design(binding, copy, expected_binding, None)
+            if blocked:
+                return blocked
         history = [item for item in versions if item not in current]
         for item in current:
             role = str(item.get("version"))
             item.update(self._copy_summary(item, role))
             item["snapshot_status"] = "current_copy"
+            item["evidence_binding"] = self._bind_design(binding, item, None, None)[0]
         for item in history:
             item["copy_role"] = (
                 "superseded_published_snapshot"
@@ -311,7 +387,8 @@ class GxpReadonlyService:
             "missing_current_copy": "当前副本缺失",
         }
         return {
-            "action": self.repository.action_metadata(ref_id),
+            "action": action,
+            "evidence_binding": binding,
             "version_semantics": self._version_semantics(),
             "current_published": current_published,
             "current_draft": current_draft,
@@ -329,6 +406,9 @@ class GxpReadonlyService:
             "count": len(current) + (len(history) if include_history else 0),
             "history_included": include_history,
             "history_count": len(history) if include_history else None,
+            **({"publication_verification": verify_publication(
+                ref_id, getattr(self.database, "config", None), expected_saved, current_draft, current_published,
+            )} if expected_saved is not None else {}),
         }
 
     def inspect_action(
@@ -356,14 +436,20 @@ class GxpReadonlyService:
         targets: list[dict[str, Any]] | None = None,
         expected_data_sha256: str | None = None,
         batch_cursor: str | None = None,
+        compact_values: bool = False,
+        expected_binding: dict | None = None,
     ) -> dict[str, Any]:
         response_limit(max_output_bytes)
+        if compact_values and targets is None:
+            raise ValueError("compact_values requires targets")
         validate_batch_request(
             identifier, targets, design_id=design_id, expected_data_sha256=expected_data_sha256, batch_cursor=batch_cursor,
             legacy_selectors=(any(selector is not None for selector in (
                 group, terms, node_key, start, end, csharp_line, at_time, focus_fields, value_path,
             )) or include_params or include_generated_csharp or bool(value_offset)),
         )
+        if blocked := mismatch(expected_binding, self._scope(), SCOPE_KEYS):
+            return blocked
         matches = self.repository.resolve_action(identifier)
         if not matches and targets is None:
             matches = self.repository.search_actions(identifier)
@@ -378,6 +464,9 @@ class GxpReadonlyService:
                 ),
             }, max_output_bytes, identifier=identifier, tool="inspect_action")
         ref_id = str(matches[0]["ref_id"])
+        binding, blocked = self._bind_action(matches[0], expected_binding)
+        if blocked:
+            return blocked
         if targets is not None:
             # Do not select a historical row by its ID. A pin must still designate the active copy.
             try:
@@ -386,19 +475,33 @@ class GxpReadonlyService:
                 if design_id is None:
                     raise
                 return batch_version_drift(target_count=len(targets), action={"ref_id": ref_id})
+            if design_id is not None and (design.get("design_id"), design.get("data_sha256")) != (design_id, expected_data_sha256):
+                identity = {key: design.get(key) for key in ("design_id", "version", "data_sha256")}
+                return batch_version_drift(target_count=len(targets), design=identity, action={"ref_id": ref_id})
+            binding, blocked = self._bind_design(binding, design, expected_binding, None)
+            if blocked:
+                return blocked
             return inspect_action_batch(
                 design, identifier=identifier, version=version, expected_design_id=design_id,
                 expected_data_sha256=expected_data_sha256, targets=targets, batch_cursor=batch_cursor,
-                max_output_bytes=max_output_bytes, value_limit=value_limit,
+                max_output_bytes=max_output_bytes, value_limit=value_limit, compact_values=compact_values,
+                evidence_binding=binding,
             )
+        current_binding = bool(expected_binding and expected_binding.get("artifact_role") in {"published", "draft"}
+                               and DESIGN_KEYS.intersection(expected_binding) and not at_time)
         design = self.repository.load_design(
             ref_id,
             version=version,
-            design_id=design_id,
+            design_id=None if current_binding else design_id,
             at_time=at_time,
-            include_deleted=bool(design_id or at_time),
+            include_deleted=bool((design_id and not current_binding) or at_time),
             include_csharp=bool(include_generated_csharp or csharp_line),
         )
+        if current_binding and design_id and design.get("design_id") != design_id:
+            return mismatch({"design_id": design_id}, design, {"design_id"})
+        binding, blocked = self._bind_design(binding, design, expected_binding, at_time)
+        if blocked:
+            return blocked
         if value_path is not None:
             if not node_key or not group or value_offset and not design_id:
                 raise ValueError("value paging requires exact group/node; continuation requires design_id")
@@ -406,29 +509,36 @@ class GxpReadonlyService:
             if len(selected) != 1:
                 raise ValueError("value paging requires one unambiguous node")
             page = node_value_page(selected[0], value_path, value_offset, value_limit)
+            continuation_binding = dict(binding)
+            if design_id and not current_binding:
+                # Explicit snapshot reads keep their selected ID, including on later pages.
+                continuation_binding.pop("artifact_role", None)
             return canvas_payload({
                 "action": design.get("metadata"),
                 "design": {key: design.get(key) for key in ("design_id", "version", "data_sha256", "csharp_sha256")},
                 "group_key": selected[0]["group_key"], "node_key": node_key,
                 "value_page": page, "runtime_verified": False,
-                "next_read": {"identifier": identifier, "group": selected[0]["group_key"], "node_key": node_key, "design_id": design["design_id"], "version": design["version"], "value_path": value_path, "value_offset": page["next_offset"], "value_limit": value_limit} if not page["complete"] else None,
+                "evidence_binding": binding,
+                "next_read": {"identifier": identifier, "group": selected[0]["group_key"], "node_key": node_key,
+                              "design_id": design["design_id"], "version": design["version"], "value_path": value_path,
+                              "value_offset": page["next_offset"], "value_limit": value_limit,
+                              "expected_binding": continuation_binding} if not page["complete"] else None,
             }, max_output_bytes, identifier=identifier, tool="inspect_action")
+        data_json = design["data_json"]
+        if isinstance(data_json, str):
+            data_json = json.loads(data_json)
         nodes = self.inspector.inspect(
-            design["data_json"],
+            data_json,
             group=group,
             terms=terms,
             node_key=node_key,
             start=start,
             end=end,
-            include_params=False,
+            include_params=include_params,
         )
         published = design.get("version") == "published"
         current_runtime_copy = published and not bool(design.get("is_deleted"))
         field_evidence = self.inspector.focus_fields(nodes, focus_fields or [])
-        data_json = design["data_json"]
-        if isinstance(data_json, str):
-            import json
-            data_json = json.loads(data_json)
         _, group_resolution = select_groups(data_json.get("actionData", []), group)
         reported_nodes = nodes
         if focus_fields and not terms and not node_key:
@@ -452,40 +562,14 @@ class GxpReadonlyService:
             ]
         matched_node_count = len(reported_nodes)
         too_broad_for_params = bool(include_params and matched_node_count > 10)
-        if include_params and not too_broad_for_params:
-            parameterized_nodes = self.inspector.inspect(
-                design["data_json"],
-                group=group,
-                terms=terms,
-                node_key=node_key,
-                start=start,
-                end=end,
-                include_params=True,
-            )
-            if focus_fields and not terms and not node_key:
-                focused_locations = {
-                    (
-                        item.get("group_key"),
-                        item.get("node_key"),
-                        item.get("internal_index"),
-                    )
-                    for item in field_evidence
-                }
-                parameterized_nodes = [
-                    node
-                    for node in parameterized_nodes
-                    if (
-                        node.get("group_key"),
-                        node.get("node_key"),
-                        node.get("internal_index"),
-                    )
-                    in focused_locations
-                ]
-            reported_nodes = parameterized_nodes
+        if too_broad_for_params:
+            for node in reported_nodes:
+                node.pop("paramsValue", None)
 
         safe_max_nodes = max(1, min(int(max_nodes), 100))
         limited_nodes = reported_nodes[:safe_max_nodes]
         result = {
+            "evidence_binding": binding,
             "action": design.get("metadata"),
             "design": {
                 key: design.get(key)
@@ -601,7 +685,14 @@ class GxpReadonlyService:
                 {**node, "facts": {key: value for key, value in node["facts"].items() if key != "references"} | {"reference_count": len(node["facts"].get("references", []))}}
                 for node in result["nodes"]
             ]
-        return canvas_payload(result, max_output_bytes, identifier=identifier, tool="inspect_action")
+        current_query = not (design_id or at_time)
+        if current_query and (too_broad_for_params or (not include_params and (focus_fields or terms or node_key))):
+            next_read = batch_parameter_read(identifier, design, limited_nodes, field_evidence)
+            if next_read:
+                next_read["arguments"]["expected_binding"] = binding
+                result["next_read"] = [next_read]
+        return canvas_payload(result, max_output_bytes, identifier=identifier, tool="inspect_action",
+                              allow_current_batch=current_query)
 
     def inspect_control_flow(
         self,
@@ -625,8 +716,11 @@ class GxpReadonlyService:
         max_call_depth: int = 2,
         max_actions: int = 8,
         max_output_bytes: int = 32768,
+        expected_binding: dict | None = None,
     ) -> dict[str, Any]:
         response_limit(max_output_bytes)
+        if blocked := mismatch(expected_binding, self._scope(), SCOPE_KEYS):
+            return blocked
         matches = self.repository.resolve_action(identifier)
         if not matches:
             matches = self.repository.search_actions(identifier)
@@ -639,14 +733,24 @@ class GxpReadonlyService:
                 "next_step": "Select one exact action code or RefId before control-flow inspection.",
             }, max_output_bytes, identifier=identifier, tool="inspect_control_flow")
         ref_id = str(matches[0]["ref_id"])
+        binding, blocked = self._bind_action(matches[0], expected_binding)
+        if blocked:
+            return blocked
+        current_binding = bool(expected_binding and expected_binding.get("artifact_role") in {"published", "draft"}
+                               and DESIGN_KEYS.intersection(expected_binding) and not at_time)
         design = self.repository.load_design(
             ref_id,
             version=version,
-            design_id=design_id,
+            design_id=None if current_binding else design_id,
             at_time=at_time,
-            include_deleted=bool(design_id or at_time),
+            include_deleted=bool((design_id and not current_binding) or at_time),
             include_csharp=False,
         )
+        if current_binding and design_id and design.get("design_id") != design_id:
+            return mismatch({"design_id": design_id}, design, {"design_id"})
+        binding, blocked = self._bind_design(binding, design, expected_binding, at_time)
+        if blocked:
+            return blocked
         flow = self.inspector.inspect_control_flow(
             design["data_json"],
             group=group,
@@ -666,6 +770,7 @@ class GxpReadonlyService:
         if follow_calls:
             flow["call_flow"] = expand_calls(self.repository, self.inspector, design, group=group, node_key=node_key, version=version, at_time=at_time, max_depth=max_call_depth, max_actions=max_actions, max_nodes=max_nodes, max_edges=max_edges, start=start, end=end)
         result = {
+            "evidence_binding": binding,
             "action": design.get("metadata"),
             "design": {
                 key: design.get(key)
@@ -917,8 +1022,17 @@ class GxpReadonlyService:
         order_by: str | None = None,
         descending: bool = False,
         limit: int = 50,
+        expected_binding: dict | None = None,
+        record_identity: dict | None = None,
     ) -> dict[str, Any]:
-        return self.repository.get_records(
+        binding = {**self._scope(), "table": table, "source_kind": "database_records", "artifact_role": "records",
+                   "record_scope_sha256": record_scope(table, filters)}
+        if record_identity:
+            digest, key_fields, key_only = declared_record_key(table, filters, record_identity)
+            binding["record_key_sha256"] = digest
+        if blocked := mismatch(expected_binding, binding, SCOPE_KEYS | RECORD_KEYS | {"app_id", "site_out_id"}):
+            return blocked
+        result = self.repository.get_records(
             table,
             filters=filters,
             columns=columns,
@@ -926,6 +1040,21 @@ class GxpReadonlyService:
             descending=descending,
             limit=limit,
         )
+        row_count, truncated = result.get("row_count"), result.get("truncated", False)
+        status = "record_key_not_declared"
+        if record_identity:
+            if not isinstance(row_count, int):
+                status = "cardinality_unavailable"
+            elif row_count == 0:
+                status = "no_match"
+            elif truncated or row_count > 1:
+                status = "multiple_matches"
+            else:
+                status = "single_match_for_key" if key_only else "single_match_with_additional_filters"
+        proof = {"status": status, "matched_at_least": row_count + int(bool(truncated)) if isinstance(row_count, int) else None}
+        if record_identity:
+            proof.update(entity_type=record_identity["entity_type"], key_fields=key_fields)
+        return {**result, "evidence_binding": binding, "record_identity_status": proof}
 
     def evaluate_node_predicate(
         self,

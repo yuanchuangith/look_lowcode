@@ -9,7 +9,7 @@
 - 不读取、输出、记录或通过命令参数传递平台密码和数据库密码。
 - 密码只通过隐藏输入保存到操作系统凭据存储：Windows Credential Manager、macOS Keychain 或 Linux Secret Service。
 - Linux 没有可用的安全 keyring 后端时停止配置并提示安装系统 keyring，不得回退到明文文件。
-- CPM、开发库 Schema、源码业务链、业务关系图、编辑交接及数据库设置能力仅注册到本地 stdio；HTTP MCP 固定注册 16 个基础 Look 工具，本地 stdio 另含 5 个 CPM、7 个 Schema/可信关系、7 个源码、6 个业务图谱、2 个本机编辑交接和 1 个数据库设置工具，共 44 个。
+- CPM、开发库 Schema、源码和动作取证、业务关系图、编辑交接及数据库设置能力仅注册到本地 stdio。HTTP MCP 注册 16 个基础 Look 工具，本地 stdio 另含 5 个 CPM、7 个 Schema/可信关系、8 个源码和动作取证、6 个业务图谱、2 个本机编辑交接和 1 个数据库设置工具，共 45 个。
 
 ## 前置检查
 
@@ -66,7 +66,7 @@ macOS/Linux：
 python3 ./scripts/install_claude.py
 ```
 
-安装器会自动创建环境、挂载项目级与用户级 `.claude/skills/` 联接、将项目 `.claude/` 自动加入 `.gitignore`、配置项目 `.mcp.json` 与用户 `~/.claude/.mcp.json`，并自检 44 个 MCP 工具的完整注册。重开 Claude Code 会话或重连 MCP 后，输入 `/gxp-lowcode-debug`。
+安装器会自动创建环境、挂载项目级与用户级 `.claude/skills/` 联接、将项目 `.claude/` 自动加入 `.gitignore`、配置项目 `.mcp.json` 与用户 `~/.claude/.mcp.json`，并自检 45 个 MCP 工具的完整注册。重开 Claude Code 会话或重连 MCP 后，输入 `/gxp-lowcode-debug`。
 
 若已有通过 Claude CLI 注册的用户级服务，另核对其实际配置及启动路径；安装器写入上述文件不等于改写 `~/.claude.json` 中既有的用户级注册。
 
@@ -133,7 +133,7 @@ cpm status
 python .\scripts\install_claude.py --verify-only
 ```
 
-通过标准：输出 `[OK] MCP initialize / ping / tools/list passed: 44 tools registered.`，且重开 Claude Code 会话后可识别 `/gxp-lowcode-debug`。`--verify-only` 不安装、不改配置；`--skip-runtime` 只跳过依赖安装，仍会执行技能与 MCP 配置步骤。
+输出 `[OK] MCP initialize / ping / tools/list passed: 45 tools registered.`，且重开 Claude Code 会话后可识别 `/gxp-lowcode-debug`。`--verify-only` 只检查当前安装。`--skip-runtime` 保留技能与 MCP 配置步骤。
 
 协议自检不调用业务工具，只证明启动及工具注册可用；不证明数据库连接或真实业务排查已验收。
 
@@ -153,4 +153,4 @@ cpm whoami
 
 安装器不会刷新 CPM 或写业务数据／平台设计，也不改变凭据。首次使用图工具在系统数据目录初始化 business-graph.sqlite3，原 JSON 和 .legacy-v1.json 保留原样；旧记录缺身份或证据时保留待复核，不补猜。图缓存失败继续只读排查，不双写旧 JSON。
 
-仓库验收可执行 `python scripts/verify_business_graph_stdio.py --server-root <已安装插件目录>`；只使用临时目录和脱敏夹具，验证六个图工具与 A→B→C→D 融合，不向真实图注入测试数据。新建 Codex 线程才能加载更新后的 44 工具和技能。
+仓库验收可执行 `python scripts/verify_business_graph_stdio.py --server-root <已安装插件目录>`。它使用临时目录和脱敏夹具，验证六个图工具与 A→B→C→D 融合。新建 Codex 线程后加载更新后的 45 个工具和技能。

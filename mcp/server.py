@@ -11,9 +11,12 @@ if str(MCP_DIR) not in sys.path:
     sys.path.insert(0, str(MCP_DIR))
 
 from mcp.server.fastmcp import FastMCP
+from gxp_project_context import request_context
 
 from gxp_core.service import GxpReadonlyService
+from gxp_core.evidence_binding import EvidenceBinding
 from gxp_core.telemetry import traced_tool
+from gxp_core.writer_audit import audit_writers
 from gxp_core.cpm_snapshot import (
     cpm_snapshot_status,
     refresh_cpm_snapshot,
@@ -266,27 +269,52 @@ def search_pages(query: str, limit: int = 20) -> dict[str, Any]:
     return service().search_pages(query, limit=limit)
 
 
-def list_page_actions(page_identifier: str, limit: int = 50) -> dict[str, Any]:
-    """List every active form action belonging to one exact page Route, Id or OutId."""
-    return service().list_page_actions(page_identifier, limit=limit)
+def list_page_actions(page_identifier: str, limit: int = 50, expected_binding: EvidenceBinding | None = None) -> dict[str, Any]:
+    """List active actions for an exact page Route, Id or OutId. Reuse a page evidence_binding to verify app and page identity."""
+    with request_context():
+        return service().list_page_actions(page_identifier, limit=limit, **({"expected_binding": expected_binding} if expected_binding else {}))
+
+
+PublicationDigest = Annotated[str, Field(pattern="^[a-f0-9]{64}$")]
+
+
+class PublicationFingerprints(TypedDict):
+    data_sha256: PublicationDigest
+    csharp_sha256: PublicationDigest
+
+
+class SavedPublicationEvidence(TypedDict):
+    schema_version: Literal[1]
+    environment_scope: PublicationDigest
+    ref_id: Annotated[str, Field(min_length=1, max_length=200)]
+    draft_design_id: Annotated[str, Field(min_length=1, max_length=200)]
+    saved: PublicationFingerprints
+    before: NotRequired[PublicationFingerprints]
 
 
 def get_design_versions(
     ref_id: str,
     include_deleted: bool = False,
     include_history: bool = False,
+    expected_saved: SavedPublicationEvidence | None = None,
+    expected_binding: EvidenceBinding | None = None,
 ) -> dict[str, Any]:
     """Return the editable draft/runtime published copies and optional published history.
 
     Draft and published are two copies of the same action. Saving the draft does not affect
     runtime; only publication changes the runtime published copy. Use history only when tracing
-    a past runtime exception.
+    a past runtime exception. To verify a manual publication, pass Write's
+    publication receipt as expected_saved. The check compares actual data/C#
+    fingerprints with the saved candidate and optionally the earlier draft.
     """
-    return service().get_design_versions(
-        ref_id,
-        include_deleted=include_deleted,
-        include_history=include_history,
-    )
+    with request_context():
+        return service().get_design_versions(
+            ref_id,
+            include_deleted=include_deleted,
+            include_history=include_history,
+            **({"expected_saved": expected_saved} if expected_saved is not None else {}),
+            **({"expected_binding": expected_binding} if expected_binding else {}),
+        )
 
 
 class InspectActionTarget(TypedDict):
@@ -318,6 +346,8 @@ def inspect_action(
     targets: Annotated[list[InspectActionTarget], Field(min_length=1, max_length=10)] | None = None,
     expected_data_sha256: Annotated[str | None, Field(pattern="^[a-f0-9]{64}$")] = None,
     batch_cursor: Annotated[str | None, Field(max_length=160)] = None,
+    compact_values: bool = False,
+    expected_binding: EvidenceBinding | None = None,
 ) -> dict[str, Any]:
     """Inspect compact node facts; opt in to params/C# only after narrowing the location.
 
@@ -325,33 +355,38 @@ def inspect_action(
     pointers under /paramsValue each. This mode reads only the current draft or
     published copy, with no C#. Follow only needed next_read/value_cursor entries;
     reuse the original targets and pin both design_id and expected_data_sha256.
+    compact_values uses minified JSON text and omits zero offsets on complete
+    values. Keep this option unchanged when continuing a compact page.
     A stale pin does not fall back to the archived copy. Explain missing or partial
     evidence before concluding; use inspect_control_flow for nested branches.
     """
-    return service().inspect_action(
-        identifier,
-        version=version,
-        group=group,
-        terms=terms,
-        node_key=node_key,
-        start=start,
-        end=end,
-        include_params=include_params,
-        csharp_line=csharp_line,
-        csharp_context=csharp_context,
-        design_id=design_id,
-        at_time=at_time,
-        focus_fields=focus_fields,
-        include_generated_csharp=include_generated_csharp,
-        max_nodes=max_nodes,
-        max_output_bytes=max_output_bytes,
-        value_path=value_path,
-        value_offset=value_offset,
-        value_limit=value_limit,
-        targets=targets,
-        expected_data_sha256=expected_data_sha256,
-        batch_cursor=batch_cursor,
-    )
+    with request_context():
+        return service().inspect_action(
+            identifier,
+            version=version,
+            group=group,
+            terms=terms,
+            node_key=node_key,
+            start=start,
+            end=end,
+            include_params=include_params,
+            csharp_line=csharp_line,
+            csharp_context=csharp_context,
+            design_id=design_id,
+            at_time=at_time,
+            focus_fields=focus_fields,
+            include_generated_csharp=include_generated_csharp,
+            max_nodes=max_nodes,
+            max_output_bytes=max_output_bytes,
+            value_path=value_path,
+            value_offset=value_offset,
+            value_limit=value_limit,
+            targets=targets,
+            expected_data_sha256=expected_data_sha256,
+            batch_cursor=batch_cursor,
+            **({"compact_values": True} if compact_values else {}),
+            **({"expected_binding": expected_binding} if expected_binding else {}),
+        )
 
 
 def inspect_control_flow(
@@ -361,7 +396,7 @@ def inspect_control_flow(
     node_key: str | None = None,
     start: int | None = None,
     end: int | None = None,
-    scope: str = "auto",
+    scope: Literal["auto", "group", "action"] = "auto",
     include_relations: bool = True,
     relation_types: list[str] | None = None,
     render: str | list[str] | None = None,
@@ -374,29 +409,32 @@ def inspect_control_flow(
     max_call_depth: int = 2,
     max_actions: int = 8,
     max_output_bytes: int = 32768,
+    expected_binding: EvidenceBinding | None = None,
 ) -> dict[str, Any]:
     """Reconstruct complete control blocks, dependency graphs and static scenario paths."""
-    return service().inspect_control_flow(
-        identifier,
-        version=version,
-        group=group,
-        node_key=node_key,
-        start=start,
-        end=end,
-        scope=scope,
-        include_relations=include_relations,
-        relation_types=relation_types,
-        render=render,
-        scenarios=scenarios,
-        design_id=design_id,
-        at_time=at_time,
-        max_nodes=max_nodes,
-        max_edges=max_edges,
-        follow_calls=follow_calls,
-        max_call_depth=max_call_depth,
-        max_actions=max_actions,
-        max_output_bytes=max_output_bytes,
-    )
+    with request_context():
+        return service().inspect_control_flow(
+            identifier,
+            version=version,
+            group=group,
+            node_key=node_key,
+            start=start,
+            end=end,
+            scope=scope,
+            include_relations=include_relations,
+            relation_types=relation_types,
+            render=render,
+            scenarios=scenarios,
+            design_id=design_id,
+            at_time=at_time,
+            max_nodes=max_nodes,
+            max_edges=max_edges,
+            follow_calls=follow_calls,
+            max_call_depth=max_call_depth,
+            max_actions=max_actions,
+            max_output_bytes=max_output_bytes,
+            **({"expected_binding": expected_binding} if expected_binding else {}),
+        )
 
 
 def inspect_component_filters(
@@ -507,8 +545,9 @@ def diagnose_codex_input(
     Dynamic exceptions use bounded summary/full pages and the same verified cache
     as trace_dynamic_exception. Follow diagnosis.next_cursor/detail_cursor with
     unchanged text/at_time/context/context_lines and matching response_detail.
-    Natural-language action resolution stays unchanged; reuse a unique complete
-    resolved_actions identity instead of resolving the same identifier again.
+    Natural language filters paths and document identifiers before identity
+    lookup. Follow next_read for a unique action. Generated-text fallback is
+    limited to an explicitly quoted error message with no matching action or page.
     """
     return service().diagnose_codex_input(text, at_time=at_time, context=context,
         context_lines=context_lines, response_detail=response_detail,
@@ -543,6 +582,11 @@ class RecordFilter(TypedDict, total=False):
     value: NotRequired[Any]
 
 
+class RecordIdentity(TypedDict):
+    entity_type: Annotated[str, Field(min_length=1, max_length=128)]
+    key_fields: Annotated[list[Annotated[str, Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")]], Field(min_length=1, max_length=8)]
+
+
 def get_records(
     table: str,
     filters: list[RecordFilter],
@@ -550,6 +594,8 @@ def get_records(
     order_by: str | None = None,
     descending: bool = False,
     limit: int = 50,
+    expected_binding: EvidenceBinding | None = None,
+    record_identity: RecordIdentity | None = None,
 ) -> dict[str, Any]:
     """Read narrowly filtered business records with structured operators and a hard limit.
 
@@ -557,15 +603,21 @@ def get_records(
     operators are ``eq``, ``ne``, ``lt``, ``lte``, ``gt``, ``gte``, ``like``, ``in``,
     ``not_in``, ``is_null`` and ``not_null``. Call ``describe_table`` first to obtain
     valid column names; never send an empty ``field``.
+    For an exact-entity claim, provide record_identity with the entity type and
+    key fields (including a version where relevant). Each field must have one exact eq filter.
+    Check record_identity_status for zero, one, or multiple matching rows.
     """
-    return service().get_records(
-        table,
-        filters=filters,
-        columns=columns,
-        order_by=order_by,
-        descending=descending,
-        limit=limit,
-    )
+    with request_context():
+        return service().get_records(
+            table,
+            filters=filters,
+            columns=columns,
+            order_by=order_by,
+            descending=descending,
+            limit=limit,
+            **({"expected_binding": expected_binding} if expected_binding else {}),
+            **({"record_identity": record_identity} if record_identity else {}),
+        )
 
 
 def evaluate_node_predicate(
@@ -639,6 +691,27 @@ LOCAL_SCHEMA_TOOLS = (
     restore_table_relation,
 )
 
+def audit_action_writers(
+    table: Annotated[str, Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")],
+    field: Annotated[str, Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")],
+    action_identifiers: Annotated[list[Annotated[str, Field(min_length=1, max_length=128)]], Field(min_length=1, max_length=40)] | None = None,
+    page_identifier: Annotated[str, Field(min_length=1, max_length=200)] | None = None,
+    version: Literal["published", "draft"] = "published",
+    max_actions: Annotated[int, Field(ge=1, le=40, strict=True)] = 12,
+    max_output_bytes: Annotated[int, Field(ge=8192, le=65536, strict=True)] = 16384,
+) -> dict[str, Any]:
+    """Find structural writers for an exact table field and return version-pinned canvas locations.
+
+    Omit scope to discover independent published actions using the active project's
+    last refreshed writer index. Pass exact action codes/RefIds or one page Route/Id/OutId
+    to read a known scope directly. Draft requires explicit scope. Index coverage is as of
+    refresh, and live matches are fingerprint-checked. Inspect evidence gaps before drawing
+    conclusions about missing writers or execution. Reuse the returned exact batch reads.
+    """
+    return audit_writers(table, field, action_identifiers=action_identifiers, page_identifier=page_identifier,
+                         version=version, max_actions=max_actions, max_output_bytes=max_output_bytes)
+
+
 LOCAL_SOURCE_TOOLS = (
     source_repository_status,
     refresh_source_index,
@@ -647,6 +720,7 @@ LOCAL_SOURCE_TOOLS = (
     trace_backend_call_chain,
     inspect_dataset_usage,
     trace_component_filter_contract,
+    audit_action_writers,
 )
 
 LOCAL_GRAPH_TOOLS = (

@@ -6,6 +6,7 @@ import { resolveProjectDir } from './config/store.js';
 import { runLogin } from './commands/login.js';
 import { runWhoami } from './commands/whoami.js';
 import { runPull } from './commands/pull.js';
+import { readPageEvidence } from './commands/page-evidence.js';
 // 版本号从包内 package.json 读（dist/cli.js 与 src/cli.ts 到包根都是上一级，两种运行模式同路径）
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 const program = new Command();
@@ -27,6 +28,25 @@ program
     .description('显示当前绑定与 token 有效性')
     .option('--out <dir>', '项目目录（缺省当前目录）')
     .action((opts) => runWhoami(resolveProjectDir({ out: opts.out, cwd: process.cwd() }), opts.out ? ` --out ${opts.out}` : ''));
+program
+    .command('page-evidence')
+    .description('读取精确路由的已保存页面草稿摘要，使用现有登录')
+    .requiredOption('--route <route>')
+    .requiredOption('--url <url>')
+    .requiredOption('--app-id <appId>')
+    .requiredOption('--site-out-id <siteOutId>')
+    .requiredOption('--api-prefix <apiPrefix>')
+    .option('--login-url <loginUrl>', '', '')
+    .requiredOption('--out <dir>')
+    .option('--limit <number>', '', '50')
+    .option('--actions')
+    .action(async opts => {
+        const limit = Number(opts.limit);
+        const result = Number.isInteger(limit) && limit >= 1 && limit <= 100
+            ? await readPageEvidence({ ...opts, cwd: process.cwd() }) : { ok: false, error_code: 'LIVE_PAGE_LIMIT_INVALID' };
+        console.log(JSON.stringify(result));
+        if (!result.ok) process.exitCode = 1;
+    });
 program
     .command('pull')
     .description('重新拉取已保存的表单开发草稿及平台配置（无需发布；快照平铺于 --out 或当前目录）')

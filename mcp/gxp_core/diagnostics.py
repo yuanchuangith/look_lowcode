@@ -18,6 +18,12 @@ STACK_FRAME = re.compile(
 QUOTED_IDENTIFIER = re.compile(r"[\"']([A-Za-z0-9][A-Za-z0-9_-]{5,127})[\"']")
 ACTION_TOKEN = re.compile(r"\b[A-Za-z0-9][A-Za-z0-9_-]{5,127}\b")
 TABLE_TOKEN = re.compile(r"\bgxp_[A-Za-z0-9_]+\b", re.IGNORECASE)
+ACTION_CODE = re.compile(r"(?<![A-Za-z0-9_-])(?:[A-Za-z0-9]{8}|[a-fA-F0-9]{32}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})(?![A-Za-z0-9_-])")
+EXPLICIT_ACTION_ID = re.compile(
+    r"(?:动作(?:编号|编码|\s*code)?|action[_ ]?code|ref[_ ]?id|调用)\s*[：:=#]?\s*"
+    r"[`“'\" ]*([A-Za-z0-9][A-Za-z0-9_-]{5,127})", re.IGNORECASE,
+)
+EXPLICIT_ERROR_TEXT = re.compile(r"(?:报错|错误消息|异常信息|错误提示)\s*[：:]?\s*[“\"']([^”\"'\r\n]{6,80})[”\"']")
 PAGE_OPERATIONS = ("申请", "修订", "变更", "废除", "审批", "新建", "编辑", "详情", "列表")
 PAGE_SEMANTICS = re.compile(
     rf"(?:页面|流程|{'|'.join(PAGE_OPERATIONS)})"
@@ -42,16 +48,17 @@ ACTION_NAME_STOP = re.compile(
 )
 
 
-def action_name_queries(text: str) -> list[str]:
+def action_name_queries(text: str, *, include_quoted: bool = True) -> list[str]:
     candidates: list[str] = []
     for match in ACTION_NAME_PREFIX.finditer(text or ""):
         candidate = ACTION_NAME_STOP.split(match.group("name"), maxsplit=1)[0].strip()
         if len(candidate) >= 2:
             candidates.append(candidate)
-    for quoted in re.findall(r"[“\"']([^”\"']{2,80})[”\"']", text or ""):
-        candidate = ACTION_NAME_STOP.split(quoted, maxsplit=1)[0].strip()
-        if len(candidate) >= 2:
-            candidates.append(candidate)
+    if include_quoted:
+        for quoted in re.findall(r"[“\"']([^”\"']{2,80})[”\"']", text or ""):
+            candidate = ACTION_NAME_STOP.split(quoted, maxsplit=1)[0].strip()
+            if len(candidate) >= 2:
+                candidates.append(candidate)
     return list(dict.fromkeys(candidates))[:5]
 
 
@@ -59,6 +66,7 @@ def page_name_queries(text: str) -> list[str]:
     candidates: list[str] = []
     for raw_segment in PAGE_SEGMENT_SPLIT.split(text or ""):
         segment = PAGE_LEADING_CUES.sub("", raw_segment.strip())
+        segment = re.sub(r"^(?:(?:必须|需要|要)得?\s*)?(?:等到|等完|等待)\s*(?:[A-Za-z0-9]{1,2}(?=岗位))?", "", segment)
         if not segment:
             continue
         for match in PAGE_NAME_PATTERN.finditer(segment):
@@ -89,6 +97,25 @@ def page_name_queries(text: str) -> list[str]:
                 base = base[: -len(operation)]
                 candidates.append(f"{base}{shorthand.group('operation')}")
     return list(dict.fromkeys(candidates))[:5]
+
+
+def routing_text(text: str) -> str:
+    text = re.sub(r"<skill\b[^>]*>.*?</skill>", " ", text, flags=re.IGNORECASE | re.DOTALL)
+    text = re.sub(r"\[([^\]\n]+)\]\([^\r\n)]*\)", lambda match: (
+        " " if match[1].startswith("$") else match[1]
+    ), text)
+    text = re.sub(r"(?i)(?:[A-Z]:[\\/]|(?:https?|file|plugin|codex)://)[^\s`“”\"'|，。；<>]+", " ", text)
+    return re.sub(r"(?i)\b(?:\.\.?[/\\])?(?:[A-Za-z0-9_.-]+[/\\])+[A-Za-z0-9_.-]+\.md\b", " ", text)
+
+
+def action_identity_tokens(text: str) -> list[str]:
+    explicit = EXPLICIT_ACTION_ID.findall(text)
+    stripped = text.strip().strip("`")
+    if ACTION_CODE.fullmatch(stripped) and not stripped.isdecimal():
+        explicit.append(stripped)
+    plausible = [token for token in ACTION_CODE.findall(text)
+                 if not token.isdecimal() and (len(token) != 8 or not token.islower() or not token.isalpha())]
+    return list(dict.fromkeys(explicit + plausible))[:30]
 
 
 def parse_dynamic_exception(text: str) -> dict[str, Any]:
@@ -573,8 +600,9 @@ class DiagnosticEngine:
                     "evaluate_node_predicate",
                 ],
             }
-        tokens = list(dict.fromkeys(ACTION_TOKEN.findall(text)))[:30]
-        actions = self.repository.resolve_actions(tokens)
+        query_text = routing_text(text)
+        tokens = action_identity_tokens(query_text)
+        actions = self.repository.resolve_actions(tokens) if tokens else []
         token_matches = [
             {
                 "query": token,
@@ -593,7 +621,10 @@ class DiagnosticEngine:
         ambiguous_tokens = [
             item["query"] for item in token_matches if len(item["matches"]) > 1
         ]
-        name_queries = action_name_queries(text)
+        known_names = {str(item.get(key) or "").casefold()
+                       for item in actions for key in ("ref_id", "action_code", "action_name")}
+        name_queries = [query for query in action_name_queries(query_text, include_quoted=not actions)
+                        if query.casefold() not in known_names]
         name_matches = []
         seen_ref_ids = {str(item.get("ref_id", "")) for item in actions}
         for query in name_queries:
@@ -606,13 +637,12 @@ class DiagnosticEngine:
                 seen_ref_ids.add(ref_id)
         actions.extend(name_matches)
         reused_context = False
-        explicit_tokens = [token for token in tokens if re.fullmatch(r"(?:[A-Za-z0-9]{8}|[A-Fa-f0-9-]{32,36})", token) and (len(token) > 8 or any(char.isdigit() or char.isupper() for char in token))]
-        if not actions and not explicit_tokens and not name_queries and not PAGE_SEMANTICS.search(text):
+        page_queries = page_name_queries(query_text) if not actions and PAGE_SEMANTICS.search(query_text) else []
+        if not actions and not tokens and not name_queries and not page_queries:
             for anchor in anchor_identifiers(context_state):
                 actions.extend(self.repository.resolve_action(anchor))
             actions = list({str(action.get("ref_id")): action for action in actions}.values())
             reused_context = bool(actions)
-        page_queries = page_name_queries(text) if PAGE_SEMANTICS.search(text) else []
         page_candidates = []
         seen_pages: set[str] = set()
         if not actions and hasattr(self.repository, "search_pages"):
@@ -627,21 +657,24 @@ class DiagnosticEngine:
                     page_candidates.append(item)
                     seen_pages.add(page_key)
             page_candidates = page_candidates[:10]
-        tables = list(dict.fromkeys(TABLE_TOKEN.findall(text)))[:20]
+        tables = list(dict.fromkeys(TABLE_TOKEN.findall(query_text)))[:20]
         design_text_matches = []
-        quoted_chinese = re.findall(r"[\u4e00-\u9fff][\u4e00-\u9fff\w]{5,80}", text)
-        if quoted_chinese and not page_candidates:
+        design_text_status = "not_searched"
+        error_match = EXPLICIT_ERROR_TEXT.search(query_text)
+        if error_match and not actions and not page_candidates:
             try:
                 design_text_matches = self.repository.search_design_text(
-                    quoted_chinese[0], max_rows=20
+                    error_match[1], max_rows=20
                 )
+                design_text_status = "searched"
             except Exception:
-                design_text_matches = []
+                design_text_status = "unavailable"
         result = {
             "input_kind": "natural_language",
             "resolved_actions": actions,
             "mentioned_tables": tables,
             "design_text_matches": design_text_matches,
+            "design_text_search_status": design_text_status,
             "recognized_action_tokens": tokens,
             "action_token_matches": token_matches,
             "ambiguous_action_tokens": ambiguous_tokens,
@@ -688,6 +721,8 @@ class DiagnosticEngine:
             action=actions[0] if len(actions) == 1 else None,
             text=text,
         )
+        if result["action_resolution_status"] == "unique" and actions[0].get("ref_id"):
+            result["next_read"] = {"tool": "get_design_versions", "arguments": {"ref_id": actions[0]["ref_id"]}}
         if context_state is not None:
             result["conversation_context"] = context_state
             result["context_anchor_reused"] = reused_context

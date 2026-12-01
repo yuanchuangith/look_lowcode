@@ -1,6 +1,6 @@
 # gxp-lowcode-readonly
 
-GXP 低代码只读诊断 MCP。服务不会执行数据库写入、画布保存或发布。Windows/macOS/Linux 本地 stdio 包含 16 个 Look 工具、5 个 CPM 快照工具、7 个开发库 Schema/可信关系工具、7 个本地源码业务链工具、6 个本地业务图谱工具、2 个本机交接工具和 1 个本机数据库设置工具，共 44 个；公网 Streamable HTTP 8890 仍只注册 16 个 Look 工具。关系否决和恢复、业务关系图、编辑交接及数据库设置仅在本机，不提供远程设置 API。
+GXP 低代码只读诊断 MCP。服务不会执行数据库写入、画布保存或发布。Windows/macOS/Linux 本地 stdio 包含 16 个 Look 工具、5 个 CPM 快照工具、7 个开发库 Schema/可信关系工具、8 个本地源码与动作取证工具、6 个本地业务图谱工具、2 个本机交接工具和 1 个本机数据库设置工具，共 45 个。公网 Streamable HTTP 8890 注册 16 个 Look 工具。关系否决和恢复、业务关系图、编辑交接及数据库设置仅在本机。
 
 ## 文档入口
 
@@ -61,7 +61,7 @@ python scripts/install_claude.py --verify-only
 - 自动设置模块路径并发现测试，不需要 `pytest` 或手工设置 `PYTHONPATH`。无匹配测试、导入错误或断言失败均返回非零退出码。测试数量、耗时以实际输出为准。
 - 默认跳过真实数据库测试，即使外部设置了 `GXP_LIVE_TEST=1`；只有显式传入 `--live` 才启用在线只读检查。
 - Claude 安装默认验证 MCP，`--verify` 显式启用，`--no-verify` 跳过；`--verify-only` 只验证，不安装、不改配置。`--verify-timeout 15` 设置协议交互超时，另预留最多 15 秒清理子进程。
-- 自检通过实际 `scripts/start_mcp.mjs` 启动服务，执行 `initialize`、`ping`、`tools/list`，要求 44 个不重名工具；失败返回非零退出码。这不代表 44 个工具的业务功能或数据库连接均可用，自检不调用业务工具。
+- 自检通过实际 `scripts/start_mcp.mjs` 启动服务，执行 `initialize`、`ping`、`tools/list`，要求 45 个不重名工具。失败返回非零退出码。业务功能和数据库连接需另行验证。
 - Windows 使用目录联接，Linux/macOS 使用目录软链接。相同链接重复安装保持不变；仅替换已有链接，遇到真实文件或目录会报错并保留内容，请先手工确认并迁移冲突目录。
 
 ## 本地业务关系网与数据流转图
@@ -89,11 +89,11 @@ CPM 快照补充页面全貌、菜单、组件、模型、数据集、字典、�
 
 - `cpm_snapshot_status()`：查看成功检查时间、CLI 版本、刷新错误和 90 分钟 TTL。
 - `refresh_cpm_snapshot(force=true, page_identifier=null)`：重新拉取已保存的表单开发草稿，无需发布，默认跳过缓存；完整草稿基线存在时可安全更新单页。尚未保存的设计器改动不可拉取。
-- `search_platform_snapshot(...)`：有界搜索平台资源。
-- `inspect_page_snapshot(...)`：按 Route/Id/OutId 检查页面结构、绑定和规则文件。
+- `search_platform_snapshot(...)`：在本地快照中有界搜索平台资源。
+- `inspect_page_snapshot(...)`：按 Route/Id/OutId 检查本地页面结构、绑定和规则文件。指定 `source="live_draft"` 可使用当前项目已存在的 CPM 会话读取精确页面的草稿摘要。
 - `get_cpm_knowledge(...)`：只读快照中 `cpm-platform` 技能的一个白名单主题。
 
-快照超过 5400 秒时，下次查询会同步等待刷新，单次最多 300 秒；没有后台定时刷新。刷新在临时副本完成后才原子换入；超时或失败保留旧快照。平台密码只从 Windows Credential Manager 固定目标 `Codex.GxpLowcodeReadonly.Cpm` 读取，并仅通过子进程环境变量传给 CLI。
+默认查询直接读取本地。过期候选会附刷新时间和状态。显式刷新在临时副本完成后才原子换入，失败时保留旧快照。同一范围重复刷新返回当前状态。`evidence_binding` 可作为后续页面、动作和记录取证的 `expected_binding`。
 
 ## 开发库 Schema 快照与可信关系
 
@@ -151,6 +151,7 @@ Skill 仅在低代码证据不足且 `source_hints.candidate_layers` 非空时�
 - `trace_api_contract(...)`：串联前端调用、组合 Route、Controller、DTO 和 Service；外部包装器未知时返回 `wrapper_unresolved`。
 - `trace_backend_call_chain(...)`：从 Controller/Service/异常栈追踪有源码证据的调用边和异常流。
 - `inspect_dataset_usage(...)`：区分数据集定义、发布引用与不影响运行的草稿引用。
+- `audit_action_writers(table, field, ...)`：按精确表字段发现直接映射和可静态证明的字典写入，返回动作、分组、节点、父条件和可复用的版本固定批读参数。项目刷新会生成发布写入索引。已知动作或页面时可以直接限定范围，草稿须指定精确范围。项目范围覆盖以刷新时刻为准，命中项再实读校验当前副本。
 - `trace_component_filter_contract(...)`：核对 DataFilter 到前后端过滤字段的历史命名反转。
 
 索引位于系统数据目录的 `GxpLowcodeReadonly/source-index/`，只保存路径、符号、路由、DTO、组件契约和调用边，不保存源码正文。兼容脚本 `skills/gxp-lowcode-debug/scripts/search_source_evidence.py` 只用于结构化工具未覆盖的窄检索。
@@ -254,4 +255,4 @@ LoadCredential=db-password:/etc/gxp-lowcode-readonly/db-password
 2. 数据库白名单/ACL 允许服务主机 `43.135.137.212` 使用专用只读账号连接。
 3. CPM 页面 Network 中请求直达 `43.135.137.212:8890/mcp`，完成 Session、CORS 和至少一次真实只读工具调用。
 
-历史服务器验收曾列出 11 个工具；当前本地 stdio 定义为 44 个工具，HTTP MCP 入口固定为 16 个 Look 工具。关系否决记录、开发库 Schema 快照、源码索引、业务关系图及数据库设置均留在本地，HTTP 服务不注册本地工具。
+历史服务器验收曾列出 11 个工具。当前本地 stdio 定义为 45 个工具，HTTP MCP 入口注册 16 个 Look 工具。关系否决记录、开发库 Schema 快照、源码索引、动作写入索引、业务关系图及数据库设置均留在本地。

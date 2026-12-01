@@ -236,6 +236,16 @@ class CpmRunnerTests(unittest.TestCase):
                         pass
                 self.assertLess(time.monotonic() - started, 1)
 
+    def test_duplicate_refresh_reports_active_lock_without_using_credentials(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            config = self._fixture(Path(directory))
+            from gxp_core.cpm_config import cpm_lock_path
+            with _FileLock(cpm_lock_path(config), 1), patch("gxp_core.cpm_runner.get_cpm_password") as secret:
+                result = CpmRefreshManager(config).refresh(force=True)
+            self.assertEqual("refresh_in_progress", result["status"])
+            self.assertEqual("CPM_REFRESH_IN_PROGRESS", result["error"]["code"])
+            secret.assert_not_called()
+
     def test_online_token_validation_uses_whoami_without_credentials(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -28,12 +28,12 @@ description: Use this skill when the user asks to 排查或复核 GXP 低代码�
 
 ## 精确排查流程
 
-1. 锁定现象后，先按下节检索本地关系图历史线索；工具不可用时继续只读排查。页面全貌、菜单、组件绑定、模型、审批流程或接口问题，按 [cpm-snapshot-routing.md](references/cpm-snapshot-routing.md) 先查 CPM 快照：已知页面用 `inspect_page_snapshot`，知识只按需用 `get_cpm_knowledge` 读取一个合法主题。快照只能形成候选，不能覆盖当前发布副本。
-2. 将用户原始输入完整传给 `diagnose_codex_input`。若返回 `action_resolution_status="unique"`、`requires_action_selection=false`，且唯一 `resolved_actions` 已有 code/RefId，直接复用该身份进入版本读取；身份缺失或歧义时，有 code/RefId 用 `resolve_action`，只有业务名称用 `search_actions`。只有页面名称用 `search_pages` → 确认 Route/Id/OutId → `list_page_actions`。多候选按类型、code、RefId、页面和名称消歧，不默认第一个；身份复用不替代当前发布副本复查。动态异常按返回的分页与证据完整性指引精读，不重做同一分析。
-3. 用 `get_design_versions` 读取当前草稿与发布；只有历史异常才 `include_history=true`。动作身份、画布坐标、版本与异常时点规则见 [platform-map.md](references/platform-map.md)。草稿与发布是同一动作的两个副本；只有发布更新运行配置，“已同步”只表示 `data/csharp_code` 一致，不表示逻辑或运行正确。
-4. `inspect_action` 第一阶段保持 `include_params=false`、`include_generated_csharp=false`，只读定位和 `facts`；已知字段用 `focus_fields`，区分定义、读取、条件、循环和传参，零命中不证明未使用。定位当前副本后用 `targets` 一次批读最多 10 个精确节点，各自只选所需 `value_paths`；续读只补影响结论的缺口，核对设计 ID 和 `data_sha256`。历史设计及旧版单值查询继续使用原选择器。只有精确异常 C# 行或节点事实不足时才显式读生成代码，`terms` 不构成授权。
+1. 锁定现象后，已有 RefId 时直接按第 3 步核对当前副本；只有明确动作编号时先 `resolve_action` 一次取得 RefId，或按已知副本用 `inspect_action` 直接定位。缺少动作锚点时再检索本地关系图历史线索。页面全貌、菜单、组件绑定、模型、审批流程或接口问题，按 [cpm-snapshot-routing.md](references/cpm-snapshot-routing.md) 查 CPM 快照：已知页面用 `inspect_page_snapshot`，知识只按需用 `get_cpm_knowledge` 读取一个合法主题。快照只能形成候选，不能覆盖当前发布副本。
+2. 缺少精确身份或收到动态异常时，将用户原始输入传给 `diagnose_codex_input`。若返回 `action_resolution_status="unique"`、`requires_action_selection=false`，且唯一 `resolved_actions` 已有 code/RefId，复用该身份或 `next_read` 进入当前版本读取。只有业务名称用 `search_actions`；只有页面名称用 `search_pages` → 确认 Route/Id/OutId → `list_page_actions`。多候选按类型、code、RefId、页面和名称消歧。动态异常按分页与证据完整性指引精读。
+3. 用 `get_design_versions` 读取当前草稿与发布；只有历史异常才 `include_history=true`。手动发布后，如果 Write 保存结果提供 `publication_targets[].expected_saved`，原样传入 `expected_saved` 核对刚保存的内容是否仍在当前发布副本，再区分真实运行验证。动作身份、画布坐标、版本与异常时点规则见 [platform-map.md](references/platform-map.md)。
+4. `inspect_action` 第一阶段保持 `include_params=false`、`include_generated_csharp=false`，只读定位和 `facts`；已知字段用 `focus_fields`，区分定义、读取、条件、循环和传参，零命中不证明未使用。定位当前副本后优先复用 `next_read` 中带设计 ID 与数据指纹的 `targets` 批读，按需要精简节点或 `value_paths`。续读只补影响结论的缺口。历史设计及旧版单值查询继续使用原选择器。只有精确异常 C# 行或节点事实不足时才显式读生成代码，`terms` 不构成授权。
 5. 按下表读取命中的参考；沿 `CallPublicAction`、`CallAction` 追到数据库读写、显式返回或首个异常点。需字段传递链时可 `inspect_control_flow(follow_calls=true)`（默认深度 2、最多 8 动作），保留 `call_flow.unresolved`、绑定和版本边界，静态边不等于实际执行或外键。
-6. 业务表先 `describe_table`，再 `get_records` 使用索引等值条件、小列集和小 limit。完成结论前读取 [report-contract.md](references/report-contract.md)：结论、完整可见位置、原因、可执行修复及依据、验证边界；不写“同上”，不把静态检查称为运行通过。
+6. 业务表先 `describe_table`，再 `get_records` 使用索引等值条件、小列集和小 limit。归因到某条记录时传 `record_identity`，用实际业务对象键和必要的版本、机构范围作等值过滤，检查 `record_identity_status` 再引用。流程节点结论核对实际实例的部署定义与节点。完成结论前按 [report-contract.md](references/report-contract.md) 说明位置、依据、修复和验证边界。
 7. 只在命中源码或页面升级门禁时补充对应证据；否则说明“低代码证据已足够，无需查源码”。最终确认后按图谱规则留证；导出编辑交接和启动 Write 都不是排查结束的必选步骤。
 
 ## 按问题读取参考
@@ -47,6 +47,7 @@ description: Use this skill when the user asks to 排查或复核 GXP 低代码�
 | 缺关键证据、工具故障、刷新失败或自动补查预算 | [diagnostic-fallback.md](references/diagnostic-fallback.md)：固定只读退路、累计3次/30秒预算与停止输出 |
 | 保存、发布复核或动态异常 | [platform-map.md](references/platform-map.md) 的复核顺序与 [report-contract.md](references/report-contract.md) 的输出格式 |
 | 已命中组件、API、Controller、Service、后端栈等 `source_hints` 且低代码不足 | [source-code-evidence.md](references/source-code-evidence.md)：按锚点选择前端／后端、本地有界索引与证据新鲜度；不扩大仓库搜索 |
+| 业务字段被覆盖、需要找齐其他写入入口 | 用 `audit_action_writers` 按精确表和字段查发布写入点，已知动作或页面可直接限定范围。核对 `coverage`、当前设计哈希和父条件，再复用返回的批读参数。索引覆盖截至最近项目刷新，动态代码和缺失范围保留待核验。 |
 | 静态证据无法解释运行症状，或只在具体页面交互发生 | [runtime-browser-evidence.md](references/runtime-browser-evidence.md)：用户开启页签、六位码授权精确 Origin 后只读取证；不启动新浏览器或使用 9222 |
 | 纯 UI 样式、渲染或组件交互实现问题 | 转交可用的 `gxp-component-debug`，不以低代码修复代替组件实现排查 |
 | 需保留诊断或编辑端读取已有材料 | [edit-handoff.md](references/edit-handoff.md)：可选本机记录、来源校验和按需补证；无 `handoff_ref` 也能正常排查或独立核对编辑 |
@@ -59,7 +60,7 @@ description: Use this skill when the user asks to 排查或复核 GXP 低代码�
 
 ## 本地业务关系图路由
 
-- 开始用 `search_business_logic_graph` 检索案例，已知实体／关键词用 `get_business_graph`；历史仅是线索，当前发布副本始终是本次运行配置的权威。取得 RefId→当前设计 ID 后用 `current_published_designs` 复查，环境不随问题文字重标。
+- 需要历史线索时用 `search_business_logic_graph` 检索案例，已知实体／关键词用 `get_business_graph`。当前发布副本始终是本次运行配置的权威，使用图中证据前按 RefId 用 `current_published_designs` 核对当前设计 ID，环境不随问题文字重标。
 - 最终确认后自动 `upsert_business_logic_graph`，只保存已确认关系；用户确认错误或已确认版本／证据变化才 `invalidate_business_logic_graph`，普通质疑、工具失败不撤销。写入或分析前读取 [business-logic-graph.md](references/business-logic-graph.md)，含稳定身份、完整证据集合、融合分析与有界补查。
 - 更新已有案例必须精确读取完整 `case_snapshot`，检查 `complete/replacement_safe`，保留有效事实后带 `expected_case_snapshot` 提交；不要用图邻域或截断结果拼完整案例。缺身份保留待消歧，历史归档不整体重新提交。
 - 图只留 metadata-only 定位、结构、抽象结论和证据指纹，禁止凭据、业务记录值、完整参数、SQL／源码正文、完整生成 C#。截断或工作预算耗尽不证明不存在路径、案例或孤岛；只声明已知 scope 覆盖。

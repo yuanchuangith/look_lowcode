@@ -3,7 +3,10 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+from contextlib import nullcontext
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from gxp_core.cpm_config import CpmConfig
@@ -134,7 +137,7 @@ class CpmSnapshotTests(unittest.TestCase):
         with patch("gxp_core.cpm_snapshot.CpmRefreshManager") as manager:
             manager.return_value.ensure_fresh.return_value = {"ok": False, "error": {"code": "TOKEN_INVALID"}}
             manager.return_value.snapshot_status.return_value = {"stale": True, "refreshed_at": "old"}
-            result = search_platform_snapshot("DataFilter", ["components"])
+            result = search_platform_snapshot("DataFilter", ["components"], refresh_if_stale=True)
             self.assertTrue(result["ok"])
             self.assertTrue(result["stale"])
             self.assertEqual("TOKEN_INVALID", result["stale_reason"])
@@ -146,7 +149,7 @@ class CpmSnapshotTests(unittest.TestCase):
         (self.snapshot / "manifest.json").unlink()
         with patch("gxp_core.cpm_snapshot.CpmRefreshManager") as manager:
             manager.return_value.ensure_fresh.return_value = {"ok": False, "error": {"code": "REFRESH_FAILED"}}
-            result = search_platform_snapshot("DataFilter")
+            result = search_platform_snapshot("DataFilter", refresh_if_stale=True)
             self.assertFalse(result["ok"])
 
     def test_explicit_repull_bypasses_ttl_by_default(self):
@@ -157,6 +160,57 @@ class CpmSnapshotTests(unittest.TestCase):
             manager.return_value.refresh.reset_mock()
             refresh_cpm_snapshot(force=False, page_identifier="out-a")
             manager.return_value.refresh.assert_called_once_with(force=False, page_identifier="out-a")
+
+    def test_stale_default_read_never_runs_refresh_and_fuzzy_identity_is_candidate(self):
+        with patch("gxp_core.cpm_snapshot.CpmRefreshManager") as manager:
+            manager.return_value.snapshot_status.return_value = {"stale": True}
+            found = search_platform_snapshot("DataFilter", ["components"])
+            self.assertTrue(found["stale"])
+            candidate = inspect_page_snapshot("页面", sections=["meta"])
+            self.assertEqual("candidate", candidate["identity_status"])
+            self.assertNotIn("evidence_binding", candidate)
+            manager.return_value.ensure_fresh.assert_not_called()
+
+    def test_missing_snapshot_default_does_not_start_a_full_refresh(self):
+        (self.snapshot / "manifest.json").unlink()
+        with patch("gxp_core.cpm_snapshot.CpmRefreshManager") as manager:
+            manager.return_value.snapshot_status.return_value = {"stale": True}
+            result = search_platform_snapshot("example")
+            self.assertFalse(result["ok"])
+            manager.return_value.ensure_fresh.assert_not_called()
+
+    def test_explicit_refresh_joins_existing_project_job_status(self):
+        job = {"job_id": "job-id", "status": "fetching"}
+        with patch("gxp_core.cpm_snapshot._project_refresh_status", return_value=job), \
+             patch("gxp_core.cpm_snapshot.CpmRefreshManager") as manager:
+            result = refresh_cpm_snapshot(force=True)
+        self.assertEqual("refresh_in_progress", result["status"])
+        self.assertEqual(job, result["refresh_job"])
+        manager.assert_not_called()
+
+    def test_live_exact_page_uses_compact_page_read_and_checks_version(self):
+        config = replace(self.config, cache_scope="a" * 64, app_id="app", site_out_id="site")
+        project = SimpleNamespace(managed=True, database_scope=config.cache_scope, database_configs={"look": {}})
+        binding = {"app_id": "app", "site_out_id": "site", "route": "/a", "page_id": "id-a", "page_out_id": "out-a"}
+        with patch("gxp_core.cpm_snapshot.request_context", side_effect=lambda: nullcontext(project)), \
+             patch("gxp_core.cpm_snapshot.load_cpm_config", return_value=config), \
+             patch("gxp_core.cpm_snapshot.project_binding", return_value={}), \
+             patch("gxp_core.service.GxpReadonlyService") as service, \
+             patch("gxp_core.cpm_snapshot.CpmRefreshManager") as runner:
+            service.return_value._scope.return_value = {"database_scope": config.cache_scope}
+            service.return_value.repository.resolve_pages.return_value = [
+                {"route": "/a", "page_id": "id-a", "out_id": "out-a", "application_id": "app"}]
+            runner.return_value.read_live_page.return_value = {"ok": True, "appId": "app", "siteOutId": "site", "route": "/a",
+                "dataVersionId": "v1", "component_count": 1, "action_count": 1, "components": [], "actions": []}
+            result = inspect_page_snapshot("out-a", sections=["bizflows"], source="live_draft", expected_binding=binding)
+            self.assertTrue(result["ok"])
+            self.assertEqual("v1", result["evidence_binding"]["data_version_id"])
+            runner.return_value.read_live_page.assert_called_once_with("/a", limit=50, actions=True)
+            runner.return_value.ensure_fresh.assert_not_called()
+            runner.return_value.read_live_page.reset_mock()
+            result = inspect_page_snapshot("out-a", source="live_draft", expected_binding={**binding, "page_id": "wrong"})
+            self.assertEqual("evidence_binding_mismatch", result["status"])
+            runner.return_value.read_live_page.assert_not_called()
 
     def test_knowledge_rejects_path_traversal_and_reads_allowlisted_component(self) -> None:
         denied = get_cpm_knowledge("component", "../DataFilter")

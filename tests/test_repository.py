@@ -84,6 +84,22 @@ class RepositoryTests(unittest.TestCase):
         self.assertEqual(first.action_metadata("ref-1")["action_name"], "before")
         self.assertEqual(second.action_metadata("ref-1")["action_name"], "after")
 
+    def test_active_copy_role_and_order_are_applied_before_reading_content(self):
+        action = {"action_type": "public", "ref_id": "ref-1", "action_code": "ACTION01"}
+        draft = {"design_id": "active-draft", "ref_id": "ref-1", "is_publish": 0, "is_deleted": 0, "data": "{}",
+                 "csharp_sha256": hashlib.sha256(b"").hexdigest()}
+        database = QueueDatabase([[action], [draft]])
+        repository = GxpRepository(database)
+        repository._columns = lambda table: self.design_columns()
+        repository.resolve_action("ACTION01")
+        result = repository.load_design("ref-1", version="draft", include_deleted=False, include_csharp=False)
+        self.assertEqual("active-draft", result["design_id"])
+        self.assertEqual(2, len(database.calls))
+        sql, parameters, cap = database.calls[-1]
+        self.assertEqual({"ref_id": "ref-1", "published": 0}, parameters)
+        self.assertIn("ORDER BY `lastModificationTime` DESC, `creationTime` DESC, `id` ASC LIMIT 1", sql)
+        self.assertEqual(1, cap)
+
     def test_canvas_only_load_keeps_full_content_hash_without_transferring_csharp(self):
         source = '// 中文🙂\r\nclass A { string Name = "test"; }'
         checksum = hashlib.sha256(source.encode("utf-8")).hexdigest()

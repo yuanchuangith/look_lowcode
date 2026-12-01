@@ -180,7 +180,7 @@ def run(write_root: Path, native_bridge: Path | None = None) -> dict:
         export_counts = {"calls": 1, "response_bytes": payload_size(exported), "elapsed_ms": round((time.perf_counter() - started) * 1000, 3)}
         if not exported.get("available"):
             raise AssertionError(f"Fixture handoff could not be exported: {exported.get('error_code')}")
-        command = [sys.executable, "-c", VERIFY_WRITE]
+        command = [sys.executable, "-B", "-c", VERIFY_WRITE]
         request = {"root": directory, "ref": exported["handoff_ref"], "fields": FIELDS, "environment": CONFIG,
                    "native_bridge": str(native_bridge) if native_bridge else None, "expected_coverage_sha256": digest(expected),
                    "draft": {"ref_id": IDENTITY["ref_id"], "id": "draft-fixture", "code": "different-row-code", "data": repo.raw,

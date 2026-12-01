@@ -103,6 +103,8 @@ def inspect_action_batch(
     batch_cursor: str | None,
     max_output_bytes: int,
     value_limit: int,
+    compact_values: bool = False,
+    evidence_binding: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     identity = {key: design.get(key) for key in ("design_id", "version", "data_sha256")}
     action = {
@@ -113,6 +115,8 @@ def inspect_action_batch(
         "action": action, "design": identity, "target_count": len(targets),
         "runtime_verified": False, "response_budget": {"bytes": max_output_bytes, "encoding": "utf-8"},
     }
+    if evidence_binding:
+        outer["evidence_binding"] = evidence_binding
     pin_changed = expected_design_id is not None and (
         identity["design_id"] != expected_design_id or identity["data_sha256"] != expected_data_sha256
     )
@@ -122,6 +126,10 @@ def inspect_action_batch(
 
     selectors = [[item["group_key"], item["node_key"], item.get("value_paths", [])] for item in targets]
     request = [identifier, action.get("ref_id"), identity, selectors]
+    if compact_values:
+        request.append("compact_values")
+    if evidence_binding and evidence_binding.get("database_scope"):
+        request.append({key: evidence_binding[key] for key in ("database_scope", "activation_id", "profile_revision") if key in evidence_binding})
     fingerprint = hashlib.sha256(json.dumps(request, ensure_ascii=True, sort_keys=True).encode("ascii")).hexdigest()
     start, value_offset = 0, 0
     if batch_cursor is not None:
@@ -187,10 +195,12 @@ def inspect_action_batch(
         )
         if more_targets:
             result["next_read"] = {
-                "tool": "inspect_action", "reuse_arguments": ["identifier", "version", "targets", "max_output_bytes", "value_limit"],
+                "tool": "inspect_action", "reuse_arguments": ["identifier", "version", "targets", "max_output_bytes", "value_limit"]
+                    + (["compact_values"] if compact_values else []),
                 "arguments": {
                     "design_id": identity["design_id"], "expected_data_sha256": identity["data_sha256"],
                     "batch_cursor": _cursor(next_index, 0, fingerprint),
+                    **({"expected_binding": evidence_binding} if evidence_binding else {}),
                 },
             }
         return result
@@ -207,11 +217,14 @@ def inspect_action_batch(
                 raise ValueError("batch_cursor value offset requires a parameter path")
             if path is not None:
                 try:
-                    value = node_value_page(node, path, offset, count)
+                    value = node_value_page(node, path, offset, count, compact=compact_values)
                 except NodeValueNotFound:
                     detail = {"value_path": path, "status": "path_not_found"}
                 else:
-                    detail = {**value, "status": "complete" if value["complete"] else "truncated"}
+                    if compact_values and value["complete"] and not offset:
+                        detail = {key: value[key] for key in ("value_path", "encoding", "text")} | {"status": "complete"}
+                    else:
+                        detail = {**value, "status": "complete" if value["complete"] else "truncated"}
                     if not value["complete"]:
                         detail["value_cursor"] = _cursor(entry_index, value["next_offset"], fingerprint)
             candidate = rows + [(target_index, detail)]

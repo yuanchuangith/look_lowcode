@@ -59,10 +59,12 @@ const GET_RETRIES = 2;
 /** GET：幂等请求，对 ServiceUnavailableError 指数退避（1000*2^n ms）重试 2 次 */
 export async function platformGet(ctx, apiPrefix, path, params = undefined) {
     const url = buildUrl(ctx, apiPrefix, path);
+    const retries = ctx.getRetries ?? GET_RETRIES;
     for (let attempt = 0;; attempt++) {
         try {
             const resp = await axios.get(url, {
-                params, timeout: 30000, headers: buildHeaders(ctx), maxRedirects: 0,
+                params, timeout: ctx.getTimeoutMs ?? 30000, headers: buildHeaders(ctx), maxRedirects: 0,
+                ...(ctx.getMaxBytes ? { maxContentLength: ctx.getMaxBytes } : {}),
                 validateStatus: status => status >= 200 && status < 300,
             });
             // GXP can also use a DataResult envelope with HTTP 200. Do not
@@ -90,7 +92,7 @@ export async function platformGet(ctx, apiPrefix, path, params = undefined) {
                 const body = JSON.stringify(error?.response?.data ?? '').slice(0, 200);
                 throw new Error(`GET ${url} 失败: status=${status} body=${body}`);
             }
-            if (attempt >= GET_RETRIES)
+            if (attempt >= retries)
                 throw toUnavailableError(url, 'GET', error);
             await sleep(1000 * 2 ** attempt);
         }

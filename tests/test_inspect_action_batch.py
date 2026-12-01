@@ -134,6 +134,28 @@ class InspectActionBatchTests(unittest.TestCase):
         self.assertEqual("version_drift", deleted["batch_status"])
         self.assertEqual([], deleted["targets"])
 
+    def test_compact_json_preserves_values_and_pins_its_own_continuation(self):
+        params = {"full": {"中文": [1, 2]}, "long": {"文本": "长值🙂" * 2500}}
+        service = self.make_service(_group("a", _node("one", params)))
+        args = {"identifier": "ACTION", "targets": [{"group_key": "a", "node_key": "one",
+                "value_paths": ["/paramsValue/full", "/paramsValue/long"]}], "max_output_bytes": 8192}
+        legacy = service.inspect_action(**args)
+        compact = service.inspect_action(**args, compact_values=True)
+        full, large = compact["targets"][0]["values"]
+        self.assertEqual(params["full"], json.loads(full["text"]))
+        self.assertNotIn("value_offset", full)
+        self.assertLess(payload_size(compact), payload_size(legacy))
+        binding = {"design_id": compact["design"]["design_id"], "expected_data_sha256": compact["design"]["data_sha256"]}
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            service.inspect_action(**args, **binding, batch_cursor=large["value_cursor"])
+        chunks = [large["text"]]
+        while large["status"] == "truncated":
+            page = service.inspect_action(**args, **binding, batch_cursor=large["value_cursor"], compact_values=True)
+            self.assertLessEqual(payload_size(page), 8192)
+            large = page["targets"][0]["values"][0]
+            chunks.append(large["text"])
+        self.assertEqual(params["long"], json.loads("".join(chunks)))
+
     def test_invalid_mixed_and_partial_pins_are_rejected_before_loading(self):
         service = self.make_service()
         targets = [{"group_key": "g", "node_key": "n"}]

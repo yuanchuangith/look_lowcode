@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from .source_budget import bounded_payload
@@ -17,24 +18,72 @@ def payload_size(value: Any) -> int:
     return len(json.dumps(value, ensure_ascii=False, indent=2).encode("utf-8"))
 
 
-def canvas_payload(result: dict[str, Any], limit: int, *, identifier: str, tool: str) -> dict[str, Any]:
+def batch_parameter_read(identifier, design, nodes, field_evidence=()):
+    design_id = design.get("design_id")
+    data_sha256 = design.get("data_sha256")
+    version = design.get("version")
+    if (not design_id or not re.fullmatch(r"[a-f0-9]{64}", str(data_sha256))
+            or version not in {"draft", "published"} or design.get("is_deleted")):
+        return None
+    by_target = {}
+    for evidence in field_evidence:
+        paths = []
+        for items in evidence.get("matches", {}).values():
+            if not isinstance(items, list):
+                continue
+            for item in items:
+                path = item.get("source_path", "") if isinstance(item, dict) else ""
+                if re.fullmatch(r"paramsValue(?:\.[A-Za-z_][\w]*|\[\d+\])+", path):
+                    pointer = "/" + re.sub(r"\[(\d+)\]", r".\1", path).replace(".", "/")
+                    if pointer not in paths and len(pointer) <= 512:
+                        paths.append(pointer)
+        by_target[evidence.get("group_key"), evidence.get("node_key")] = paths[:8]
+    targets = []
+    coordinates = set()
+    for node in nodes:
+        coordinate = node.get("group_key"), node.get("node_key")
+        if coordinate in coordinates or not all(isinstance(key, str) and 1 <= len(key) <= 128 for key in coordinate):
+            continue
+        coordinates.add(coordinate)
+        targets.append({"group_key": coordinate[0], "node_key": coordinate[1],
+                        "value_paths": by_target.get(coordinate) or ["/paramsValue"]})
+        if len(targets) == 8:
+            break
+    if not targets:
+        return None
+    return {"tool": "inspect_action", "arguments": {
+        "identifier": identifier, "version": version, "design_id": design_id,
+        "expected_data_sha256": data_sha256, "targets": targets, "max_output_bytes": 16384, "compact_values": True,
+    }}
+
+
+def canvas_payload(result: dict[str, Any], limit: int, *, identifier: str, tool: str,
+                   allow_current_batch: bool = False) -> dict[str, Any]:
     response_limit(limit)
     if payload_size(result) <= limit:
         return result
     bounded = bounded_payload(result, max(4096, limit // 2))
-    envelope = {key: result[key] for key in ("action", "design", "version_semantics", "structure_status", "group_resolution", "generated_csharp_scope", "reference_coverage") if key in result}
+    envelope = {key: result[key] for key in ("action", "design", "evidence_binding", "version_semantics", "structure_status", "group_resolution", "generated_csharp_scope", "reference_coverage") if key in result}
     if payload_size(envelope) < limit // 3:
         bounded.update(envelope)
     if "generated_csharp" in result and payload_size(result["generated_csharp"]) < limit // 4:
         bounded["generated_csharp"] = result["generated_csharp"]
-    reads = []
-    for node in result.get("nodes", [])[:8]:
-        reads.append({"tool": "inspect_action", "arguments": {
-            "identifier": identifier, "design_id": (result.get("design") or {}).get("design_id"),
-            "version": (result.get("design") or {}).get("version", "published"),
-            "group": node.get("group_key"), "node_key": node.get("node_key"),
-            "value_path": "/paramsValue", "value_offset": 0, "value_limit": 2048,
-        }})
+    reads = result.get("next_read") if isinstance(result.get("next_read"), list) else []
+    if not reads and allow_current_batch:
+        read = batch_parameter_read(identifier, result.get("design") or {}, result.get("nodes") or [])
+        if read:
+            if result.get("evidence_binding"):
+                read["arguments"]["expected_binding"] = result["evidence_binding"]
+            reads = [read]
+    if not reads:
+        for node in result.get("nodes", [])[:8]:
+            reads.append({"tool": "inspect_action", "arguments": {
+                "identifier": identifier, "design_id": (result.get("design") or {}).get("design_id"),
+                "version": (result.get("design") or {}).get("version", "published"),
+                "group": node.get("group_key"), "node_key": node.get("node_key"),
+                "value_path": "/paramsValue", "value_offset": 0, "value_limit": 2048,
+                **({"expected_binding": result["evidence_binding"]} if result.get("evidence_binding") else {}),
+            }})
     bounded["next_read"] = reads or [{"tool": tool, "arguments": {"identifier": identifier, "design_id": (result.get("design") or {}).get("design_id")}, "instruction": "Narrow to an exact group and node, then read its paramsValue with inspect_action.value_path."}]
     bounded["evidence_complete"] = False
     bounded.update(guidance("canvas_evidence_omitted", "canvas_conclusions", next_read=bounded["next_read"],
@@ -55,7 +104,7 @@ class NodeValueNotFound(ValueError):
     """A valid parameter path does not exist in the selected node."""
 
 
-def node_value_page(node: dict[str, Any], path: str, offset: int, count: int) -> dict[str, Any]:
+def node_value_page(node: dict[str, Any], path: str, offset: int, count: int, *, compact: bool = False) -> dict[str, Any]:
     if not path.startswith("/paramsValue") or path.split("/")[1] != "paramsValue":
         raise ValueError("value_path must be a JSON pointer within this node's /paramsValue")
     if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0 or isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= 8192:
@@ -67,7 +116,12 @@ def node_value_page(node: dict[str, Any], path: str, offset: int, count: int) ->
             value = value[int(part)] if isinstance(value, list) and part.isdecimal() else value[part]
         except (KeyError, IndexError, TypeError, ValueError) as exc:
             raise NodeValueNotFound("value_path was not found in the selected node") from exc
-    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=2)
+    if isinstance(value, str):
+        text = value
+    elif compact:
+        text = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    else:
+        text = json.dumps(value, ensure_ascii=False, indent=2)
     if offset > len(text):
         raise ValueError("value_offset exceeds the value length")
     chunk = text[offset:offset + count]

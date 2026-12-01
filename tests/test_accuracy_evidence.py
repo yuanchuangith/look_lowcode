@@ -97,6 +97,7 @@ class AccuracyEvidenceTests(unittest.TestCase):
         expression = "中文\"\\" * 10000
         original_node = node("large", "SetVariable", {"variableValue": {"code": expression}}, {"variableName": {"code": "value"}})
         root = snapshot(design([original_node]))
+        root["data_sha256"] = "a" * 64
         service = object.__new__(GxpReadonlyService)
         service.repository = Repository(root)
         service.inspector = CanvasInspector()
@@ -111,8 +112,24 @@ class AccuracyEvidenceTests(unittest.TestCase):
             self.assertLessEqual(payload_size(page), 8192)
             chunks.append(page["value_page"]["text"])
             arguments = page["next_read"]
+            if arguments:
+                self.assertEqual("root-design", arguments["expected_binding"]["design_id"])
+                self.assertEqual("a" * 64, arguments["expected_binding"]["data_sha256"])
         self.assertEqual(expression, "".join(chunks))
-        self.assertTrue(all(read[1].get("design_id") == "root-design" for read in service.repository.reads[2:]))
+        self.assertTrue(all(read[1]["design_id"] is None and not read[1]["include_deleted"]
+                            for read in service.repository.reads[2:]))
+
+    def test_explicit_snapshot_value_continuation_preserves_design_id(self):
+        root = snapshot(design([node("large", "SetVariable", {"variableValue": {"code": "abcdef" * 8}})]))
+        root["data_sha256"] = "a" * 64
+        service = object.__new__(GxpReadonlyService)
+        service.repository = Repository(root)
+        service.inspector = CanvasInspector()
+        first = service.inspect_action("root", design_id="root-design", group="main", node_key="large",
+                                       value_path="/paramsValue/inputParams/variableValue/code", value_limit=8)
+        second = service.inspect_action(**first["next_read"])
+        self.assertEqual("root-design", service.repository.reads[-1][1]["design_id"])
+        self.assertEqual("cdefabcd", second["value_page"]["text"])
 
     def test_value_scope_rejects_unsafe_or_unpinned_reads(self):
         raw = node("value", "SetVariable")
@@ -128,6 +145,25 @@ class AccuracyEvidenceTests(unittest.TestCase):
     def test_small_payload_is_unchanged(self):
         result = {"nodes": [], "structure_status": "valid"}
         self.assertIs(result, canvas_payload(result, 8192, identifier="root", tool="inspect_action"))
+
+    def test_compact_locations_generate_one_callable_fingerprint_bound_batch(self):
+        root = snapshot(design([
+            node("first", "SetVariable", {"variableValue": {"code": "shared_name"}}),
+            node("second", "SetVariable", {"variableValue": {"code": "shared_name"}}),
+        ]))
+        root["data_sha256"] = "a" * 64
+        service = object.__new__(GxpReadonlyService)
+        service.repository = Repository(root)
+        service.inspector = CanvasInspector()
+        result = service.inspect_action("root", terms=["shared_name"])
+        self.assertEqual(1, len(result["next_read"]))
+        args = result["next_read"][0]["arguments"]
+        self.assertEqual("a" * 64, args["expected_data_sha256"])
+        self.assertEqual(["first", "second"], [item["node_key"] for item in args["targets"]])
+        batch = service.inspect_action(**args)
+        self.assertEqual(2, batch["target_count"])
+        root["data_sha256"] = "b" * 64
+        self.assertEqual("version_drift", service.inspect_action(**args)["batch_status"])
 
     def test_ambiguous_identity_respects_budget(self):
         service = object.__new__(GxpReadonlyService)

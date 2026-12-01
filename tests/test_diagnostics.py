@@ -110,6 +110,51 @@ at GTEoZQNMJ.GTEoZQNMJ.main(String periodic_id) in :line 213"""
         self.assertEqual("list_page_actions", result["next_tools"][0])
         self.assertIn("Route/Id/OutId", result["page_next_step"])
 
+    def test_current_action_skips_unrelated_name_and_generated_text_search(self):
+        class Repository:
+            def resolve_actions(self, tokens):
+                self.tokens = tokens
+                return [{"action_code": "uYqbHpj9", "ref_id": "ref-1"}]
+
+        repository = Repository()
+        result = DiagnosticEngine(repository, CanvasInspector()).diagnose_codex_input(
+            r"用 [$look](C:\plugins\SAMPLE02\SKILL.md) 核对动作 uYqbHpj9，DOC-QM-144，P26111210482502349，20261201"
+        )
+        self.assertEqual(["uYqbHpj9"], repository.tokens)
+        self.assertEqual("not_searched", result["design_text_search_status"])
+        self.assertEqual({"tool": "get_design_versions", "arguments": {"ref_id": "ref-1"}}, result["next_read"])
+        self.assertEqual(["岗位资质确认流程"], page_name_queries("必须得等完A岗位资质确认流程结束"))
+
+    def test_only_quoted_error_searches_generated_text(self):
+        class Repository:
+            def resolve_actions(self, tokens):
+                return []
+
+            def search_actions(self, query, *, limit):
+                return []
+
+            def search_design_text(self, query, *, max_rows):
+                return [{"text": query}]
+
+        engine = DiagnosticEngine(Repository(), CanvasInspector())
+        self.assertEqual("not_searched", engine.diagnose_codex_input("数据显示内容和预期不一致")["design_text_search_status"])
+        result = engine.diagnose_codex_input("报错：“申请资料状态无效”")
+        self.assertEqual("searched", result["design_text_search_status"])
+        self.assertEqual([{"text": "申请资料状态无效"}], result["design_text_matches"])
+
+    def test_explicit_second_action_name_is_not_hidden_by_an_exact_first_action(self):
+        class Repository:
+            def resolve_actions(self, tokens):
+                return [{"action_code": "ACTION01", "ref_id": "first"}]
+
+            def search_actions(self, query, *, limit):
+                return [{"ref_id": "second", "action_name": query}]
+
+        result = DiagnosticEngine(Repository(), CanvasInspector()).diagnose_codex_input("ACTION01 和公共动作风险汇总")
+        self.assertEqual(["风险汇总"], result["recognized_action_name_queries"])
+        self.assertEqual("ambiguous", result["action_resolution_status"])
+        self.assertNotIn("next_read", result)
+
     def test_page_queries_are_not_limited_to_training_domains(self) -> None:
         self.assertEqual(
             ["采购订单审批", "供应商变更页面", "质量事件详情页面"],

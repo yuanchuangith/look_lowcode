@@ -2,11 +2,15 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Literal
+
+from gxp_project_context import get_context, request_context
 
 from .cpm_config import CpmConfig, load_cpm_config
 from .cpm_runner import CpmRefreshManager
 from .evidence_guidance import guidance
+from .evidence_binding import (CPM_KEYS, PAGE_KEYS, SCOPE_KEYS, EvidenceBinding, mismatch,
+                               project_binding, text_values)
 
 
 MAX_LIMIT = 100
@@ -101,14 +105,35 @@ def _refresh_context(manager: CpmRefreshManager, refresh: dict[str, Any] | None)
         "failures": list((refresh or {}).get("failures") or status.get("failures") or []),
         "stale": bool(status.get("stale", True)) if refresh is None else not bool(refresh.get("ok")),
         "evidence_scope": "snapshot_candidates_only",
+        "refresh_job": _project_refresh_status(),
     }
 
 
-def _prepare(refresh_if_stale: bool, page_identifier: str | None = None) -> tuple[CpmConfig, CpmRefreshManager, dict[str, Any]]:
-    config = load_cpm_config()
+def _project_refresh_status():
+    project = get_context(role="look")
+    if project is None or not project.managed:
+        return None
+    from gxp_project_context.refresh import refresh_status
+    report = refresh_status(project.refresh_generation)
+    cpm = report.get("resources", {}).get("cpm", {})
+    if not cpm:
+        return None
+    status = cpm.get("status")
+    if report.get("status") == "unavailable" and status in {"pending", "fetching"}:
+        status = "unavailable"
+    return {"job_id": project.refresh_generation, "status": status,
+            "error_code": cpm.get("error_code") or report.get("error_code")}
+
+
+def _prepare(refresh_if_stale: bool, page_identifier: str | None = None, *, config=None) -> tuple[CpmConfig, CpmRefreshManager, dict[str, Any]]:
+    config = config or load_cpm_config()
     manager = CpmRefreshManager(config)
     try:
-        refresh = manager.ensure_fresh(page_identifier) if refresh_if_stale else None
+        project_job = _project_refresh_status() if refresh_if_stale else None
+        if project_job and project_job["status"] in {"pending", "fetching"}:
+            refresh = {"ok": False, "error": {"code": "CPM_REFRESH_IN_PROGRESS"}}
+        else:
+            refresh = manager.ensure_fresh(page_identifier) if refresh_if_stale else None
     except Exception:
         refresh = {"ok": False, "error": {"code": "REFRESH_FAILED"}}
     if refresh and not refresh.get("ok"):
@@ -133,7 +158,7 @@ def _prepare(refresh_if_stale: bool, page_identifier: str | None = None) -> tupl
 def cpm_snapshot_status() -> dict[str, Any]:
     """Return local CPM snapshot freshness, CLI version, failures, and refresh history."""
     try:
-        return CpmRefreshManager().snapshot_status()
+        return {**CpmRefreshManager().snapshot_status(), "refresh_job": _project_refresh_status()}
     except Exception as exc:
         return {
             "source": "cpm_snapshot",
@@ -151,6 +176,10 @@ def refresh_cpm_snapshot(force: bool = True, page_identifier: str | None = None)
     try:
         if page_identifier is not None and (not isinstance(page_identifier, str) or not page_identifier.strip()):
             raise SnapshotError("INVALID_ARGUMENT", "page_identifier 不能为空")
+        job = _project_refresh_status()
+        if job and job["status"] in {"pending", "fetching"}:
+            return {**_error_response(SnapshotError("CPM_REFRESH_IN_PROGRESS", "当前项目已在刷新 CPM 资料。")),
+                    "status": "refresh_in_progress", "refresh_job": job}
         return CpmRefreshManager().refresh(force=bool(force), page_identifier=page_identifier)
     except SnapshotError as exc:
         return _error_response(exc)
@@ -182,11 +211,12 @@ def _iter_files(root: Path, resource_types: Iterable[str]) -> Iterable[tuple[str
 
 def search_platform_snapshot(
     query: str,
-    resource_types: list[str] | None = None,
+    resource_types: list[Literal["pages", "menus", "components", "models", "datasets", "dictionaries", "events",
+                                 "workflows", "interfaces", "public_actions"]] | None = None,
     limit: int = 20,
-    refresh_if_stale: bool = True,
+    refresh_if_stale: bool = False,
 ) -> dict[str, Any]:
-    """Search bounded CPM page/menu/component/model/dataset/dictionary/event/flow/interface/action evidence."""
+    """Search local CPM snapshot evidence. Pass refresh_if_stale=True only for an explicit legacy refresh."""
     try:
         if not isinstance(query, str) or not query.strip() or len(query) > MAX_QUERY_CHARS:
             raise SnapshotError("INVALID_ARGUMENT", f"query 必须为 1-{MAX_QUERY_CHARS} 个字符")
@@ -297,22 +327,43 @@ def _resolve_page(root: Path, identifier: str) -> tuple[Path, dict[str, Any]]:
 
 def inspect_page_snapshot(
     page_identifier: str,
-    sections: list[str] | None = None,
+    sections: list[Literal["meta", "tree", "components", "bindings", "bizflows"]] | None = None,
     limit: int = 50,
-    refresh_if_stale: bool = True,
+    refresh_if_stale: bool = False,
+    source: Literal["snapshot", "live_draft"] = "snapshot",
+    expected_binding: EvidenceBinding | None = None,
 ) -> dict[str, Any]:
-    """Inspect one CPM snapshot page by Route, Id, OutId, display name, or snapshot directory."""
+    """Read one local snapshot page. Use live_draft for a bounded exact-page draft read with the existing CPM session."""
+    with request_context():
+        return _inspect_page_snapshot(page_identifier, sections, limit, refresh_if_stale, source, expected_binding)
+
+
+def _inspect_page_snapshot(page_identifier, sections, limit, refresh_if_stale, source, expected_binding):
     allowed = {"meta", "tree", "components", "bindings", "bizflows"}
     try:
         if not isinstance(page_identifier, str) or not page_identifier.strip() or len(page_identifier) > MAX_QUERY_CHARS:
             raise SnapshotError("INVALID_ARGUMENT", "page_identifier 无效")
+        page_identifier = page_identifier.strip()
         selected = sections or ["meta", "tree", "components", "bindings", "bizflows"]
         if not isinstance(selected, list) or not selected or any(item not in allowed for item in selected):
             raise SnapshotError("INVALID_SECTION", f"sections 仅支持: {', '.join(sorted(allowed))}")
         actual_limit = _bounded_limit(limit)
-        config, manager, context = _prepare(refresh_if_stale, page_identifier)
+        config = load_cpm_config()
+        bound = project_binding(cpm_config=config)
+        bound.update(text_values({"app_id": config.app_id, "site_out_id": config.site_out_id}))
+        if blocked := mismatch(expected_binding, bound, SCOPE_KEYS):
+            return blocked
+        if source == "live_draft":
+            if refresh_if_stale:
+                raise SnapshotError("INVALID_ARGUMENT", "live_draft 不接受 refresh_if_stale。")
+            return _inspect_live_page(config, page_identifier, selected, actual_limit, expected_binding)
+        config, manager, context = _prepare(refresh_if_stale, page_identifier, config=config)
         root = _snapshot_root(config)
         page_dir, meta = _resolve_page(root, page_identifier)
+        is_exact = page_identifier in (meta["route"], meta["id"], meta["outId"])
+        binding = _snapshot_page_binding(config, meta, is_exact)
+        if blocked := mismatch(expected_binding, binding, PAGE_KEYS | CPM_KEYS):
+            return blocked
         entries: list[dict[str, Any]] = []
         budget = MAX_TOTAL_INSPECT_CHARS
 
@@ -340,11 +391,78 @@ def inspect_page_snapshot(
                         add_file("bizflows", path)
                         if len(entries) >= actual_limit or budget <= 0:
                             break
-        return {**context, "ok": True, "page": meta, "sections": selected, "count": len(entries), "limit": actual_limit, "entries": entries}
+        result = {**context, "ok": True, "page": meta, "sections": selected,
+                  "identity_status": "exact" if is_exact else "candidate", "count": len(entries), "limit": actual_limit, "entries": entries}
+        if binding:
+            result["evidence_binding"] = binding
+        return result
     except SnapshotError as exc:
         return _error_response(exc)
     except Exception as exc:
         return _error_response(SnapshotError("PAGE_INSPECTION_FAILED", str(exc)[:1000]))
+
+
+def _snapshot_page_binding(config, meta, is_exact):
+    source = meta.get("designSource") or {}
+    if (not is_exact or source.get("version") != "draft" or not source.get("dataVersionId")
+            or not source.get("appId") or not source.get("siteOutId")):
+        return {}
+    if ((config.app_id and source["appId"] != config.app_id)
+            or (config.site_out_id and source["siteOutId"] != config.site_out_id)):
+        return {}
+    if not meta.get("id") or not meta.get("outId") or not meta.get("route"):
+        return {}
+    context = get_context(role="look")
+    generation = context.refresh_generation if context is not None and context.managed and config.cache_scope == context.database_scope else None
+    return {**project_binding(cpm_config=config), "source_kind": "cpm_snapshot", "artifact_role": "draft",
+            **text_values({"app_id": source.get("appId"), "site_out_id": source.get("siteOutId"),
+                           "data_version_id": source.get("dataVersionId"), "snapshot_generation": generation,
+                           "page_id": meta.get("id"), "page_out_id": meta.get("outId"), "route": meta.get("route")})}
+
+
+def _inspect_live_page(config, page_identifier, sections, limit, expected_binding):
+    from .service import GxpReadonlyService
+    from .evidence_binding import page_binding
+
+    with request_context() as project:
+        if (project is None or not project.managed or config.cache_scope != project.database_scope
+                or not config.app_id or not config.site_out_id):
+            raise SnapshotError("LIVE_PAGE_SCOPE_UNAVAILABLE", "即时草稿取证需要当前项目的数据库和应用、站点绑定。")
+        config = load_cpm_config(database_config=project.database_configs["look"])
+        service = GxpReadonlyService()
+        base = {**service._scope(), "site_out_id": config.site_out_id, "app_id": config.app_id}
+        if blocked := mismatch(expected_binding, base, SCOPE_KEYS | {"app_id", "site_out_id"}):
+            return blocked
+        pages = service.repository.resolve_pages(page_identifier, application_id=config.app_id)
+        if len(pages) != 1:
+            raise SnapshotError("PAGE_AMBIGUOUS" if pages else "PAGE_NOT_FOUND", "请传当前应用的唯一 Route、Id 或 OutId。")
+        page = pages[0]
+        binding = {**page_binding(base, page, source_kind="cpm_live_draft"), "artifact_role": "draft"}
+        if blocked := mismatch(expected_binding, binding, PAGE_KEYS | {"artifact_role"}):
+            return blocked
+        result = CpmRefreshManager(config).read_live_page(binding["route"], limit=limit, actions="bizflows" in sections)
+        if not result.get("ok"):
+            code = result.get("error_code", "LIVE_PAGE_READ_FAILED")
+            return {**_error_response(SnapshotError(str(code), "即时草稿证据未取得。可继续使用本地候选，或显式刷新 CPM 登录和快照。")),
+                    "source": "cpm_live_draft", "runtime_verified": False}
+        if ((result.get("appId"), result.get("siteOutId"), result.get("route")) != (binding["app_id"], binding["site_out_id"], binding["route"])
+                or not isinstance(result.get("dataVersionId"), str) or not result["dataVersionId"]):
+            raise SnapshotError("LIVE_PAGE_SCOPE_MISMATCH", "即时草稿返回的项目、站点或路由不匹配。")
+        binding["data_version_id"] = result["dataVersionId"]
+        if blocked := mismatch(expected_binding, binding, {"data_version_id"}):
+            return blocked
+        entries = []
+        for section, key in (("components", "components"), ("bizflows", "actions"), ("bindings", "mainModel")):
+            if section in sections:
+                entries.append({"section": section, "content": result.get(key)})
+        if "meta" in sections:
+            entries.insert(0, {"section": "meta", "content": page})
+        return {"source": "cpm_live_draft", "ok": True, "page": page, "sections": sections,
+                "evidence_binding": binding, "entries": entries, "count": len(entries), "limit": limit,
+                "runtime_verified": False, "identity_status": "exact", "evidence_scope": "live_draft_page_only",
+                "coverage": {"components_complete": "components" in sections and result.get("component_count", 0) <= limit,
+                             "actions_complete": "bizflows" in sections and result.get("action_count", 0) <= limit,
+                             "unsupported_sections": ["tree"] if "tree" in sections else []}}
 
 
 def _knowledge_path(root: Path, kind: str, name: str) -> Path:
