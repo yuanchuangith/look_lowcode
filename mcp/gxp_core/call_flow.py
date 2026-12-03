@@ -3,10 +3,10 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from .canvas_references import expression_references, select_groups
+from .canvas_references import expression_variable_accesses, select_groups, variable_access
 
 
-def expand_calls(repository, inspector, root_design: dict[str, Any], *, group: str | None, node_key: str | None, version: str, at_time: str | None, max_depth: int = 2, max_actions: int = 8, max_nodes: int = 120, max_edges: int = 240, start: int | None = None, end: int | None = None) -> dict[str, Any]:
+def expand_calls(repository, inspector, root_design: dict[str, Any], *, group: str | None, node_key: str | None, version: str, at_time: str | None, max_depth: int = 2, max_actions: int = 8, max_nodes: int = 120, max_edges: int = 240, start: int | None = None, end: int | None = None, scope: str = "auto") -> dict[str, Any]:
     for value, maximum in ((max_depth, 5), (max_actions, 8), (max_nodes, 300), (max_edges, 600)):
         if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= maximum:
             raise ValueError("call-flow limits must be positive and within depth=5/actions=8/nodes=300/edges=600")
@@ -43,6 +43,27 @@ def expand_calls(repository, inspector, root_design: dict[str, Any], *, group: s
         if edge not in edges:
             edges.append(edge)
 
+    def add_variable(access, *, design_key, group_scope, via, reason=None):
+        if reason or not access or access["name"] is None or not access["path_complete"]:
+            gap = {"via": via, "reason": "variable_access_unresolved",
+                   "detail": reason or (access or {}).get("unresolved_reason") or "unsupported_variable_target",
+                   "expression": (access or {}).get("expression", "")}
+            if gap not in unresolved:
+                unresolved.append(gap)
+            return None
+        if access["scope"] == "global":
+            key = design_key + "/global/" + json.dumps(access["name"], ensure_ascii=True)
+            owner = design_key
+        else:
+            key = group_scope + "/variable/" + access["name"]
+            owner = group_scope
+        if access["path"]:
+            key += "/path/" + json.dumps(access["path"], ensure_ascii=True, separators=(",", ":"))
+        if not add_node(key, "variable", name=access["name"], scope=owner,
+                        variable_scope=access["scope"], property_path=access["path"]):
+            return None
+        return key
+
     def contract(action_group, name):
         values = action_group.get(name)
         if isinstance(values, list):
@@ -51,7 +72,7 @@ def expand_calls(repository, inspector, root_design: dict[str, Any], *, group: s
             return {key: not isinstance(value, dict) or value.get("required", True) and not any(field in value for field in ("default", "defaultValue")) for key, value in values.items()}
         return None
 
-    def visit(design, selected_group, depth, ancestry, only_node=None):
+    def visit(design, selected_group, depth, ancestry, selected_indices=None):
         design_key = identity(design)
         scope = design_key + "/" + str(selected_group["key"])
         if scope in ancestry:
@@ -64,9 +85,7 @@ def expand_calls(repository, inspector, root_design: dict[str, Any], *, group: s
         designs[design_key]["ref_id"] = (design.get("metadata") or {}).get("ref_id")
         inspected = inspector.inspect(data(design), group=str(selected_group["key"]))
         for item in inspected:
-            if depth == 0 and (start is not None and item["internal_index"] < start or end is not None and item["internal_index"] > end):
-                continue
-            if only_node and item["node_key"] != only_node:
+            if selected_indices is not None and item["internal_index"] not in selected_indices:
                 continue
             if item.get("control_flow", {}).get("structure_status") != "valid":
                 unresolved.append({"scope": scope, "reason": "invalid_control_structure"})
@@ -76,14 +95,28 @@ def expand_calls(repository, inspector, root_design: dict[str, Any], *, group: s
                 return
             branch = item.get("control_flow", {}).get("enclosing_path", [])
             facts = item["facts"]
+            observed_references = set()
             for reference in facts.get("references", []):
-                variable = scope + "/variable/" + reference["symbol"]
-                if not add_node(variable, "variable", name=reference["symbol"], scope=scope):
+                if reference.get("kind") == "field":
                     continue
+                signature = reference["role"], reference["expression"], reference["source_path"]
+                if signature in observed_references:
+                    continue
+                observed_references.add(signature)
                 if reference["role"] in {"define", "write"}:
-                    add_edge(location, variable, "defines", location, branch)
+                    if reference["role"] == "write" and facts.get("assignment_target"):
+                        access = facts.get("assignment_access") or variable_access(facts["assignment_target"])
+                        reason = facts.get("assignment_unresolved")
+                    else:
+                        access, reason = variable_access(reference["expression"]), None
+                    variable = add_variable(access, design_key=design_key, group_scope=scope, via=location, reason=reason)
+                    if variable:
+                        add_edge(location, variable, "defines", location, branch)
                 else:
-                    add_edge(variable, location, reference["role"], location, branch)
+                    for access in expression_variable_accesses(reference["expression"]):
+                        variable = add_variable(access, design_key=design_key, group_scope=scope, via=location)
+                        if variable:
+                            add_edge(variable, location, reference["role"], location, branch)
             for mapping in facts.get("field_mappings", []):
                 target = scope + "/field/" + str(facts.get("model_or_table", "")) + "/" + mapping["field"]
                 add_node(target, "field", name=mapping["field"], model=facts.get("model_or_table"))
@@ -98,12 +131,11 @@ def expand_calls(repository, inspector, root_design: dict[str, Any], *, group: s
                     add_node(returned, "return", name=return_name, scope=scope)
                     add_edge(location, returned, "returns", location, branch)
             if facts.get("loop_source") and facts.get("loop_item"):
-                target = scope + "/variable/" + facts["loop_item"]
-                add_node(target, "variable", name=facts["loop_item"], scope=scope)
-                for reference in expression_references(facts["loop_source"], "loop_source", "list"):
-                    source = scope + "/variable/" + reference["symbol"]
-                    add_node(source, "variable", name=reference["symbol"], scope=scope)
-                    add_edge(source, target, "query_result_to_item", location, branch)
+                target = add_variable(variable_access(facts["loop_item"]), design_key=design_key, group_scope=scope, via=location)
+                for access in expression_variable_accesses(facts["loop_source"]):
+                    source = add_variable(access, design_key=design_key, group_scope=scope, via=location)
+                    if source and target:
+                        add_edge(source, target, "query_result_to_item", location, branch)
             called = facts.get("called_action")
             if not called:
                 continue
@@ -148,10 +180,10 @@ def expand_calls(repository, inspector, root_design: dict[str, Any], *, group: s
             for argument in arguments:
                 target = target_scope + "/variable/" + argument["name"]
                 add_node(target, "parameter", name=argument["name"], scope=target_scope, declaration_verified=declared is not None and argument["name"] in declared)
-                for reference in expression_references(argument["expression"], "argument", argument["source_path"]):
-                    source = scope + "/variable/" + reference["symbol"]
-                    add_node(source, "variable", name=reference["symbol"], scope=scope)
-                    add_edge(source, target, "argument_to_parameter", location, branch)
+                for access in expression_variable_accesses(argument["expression"]):
+                    source = add_variable(access, design_key=design_key, group_scope=scope, via=location)
+                    if source:
+                        add_edge(source, target, "argument_to_parameter", location, branch)
             raw = (selected_group.get("data") or [])[item["internal_index"]]
             returns = contract(target_group, "outputParams")
             for key, output in ((raw.get("paramsValue") or {}).get("outputParams") or {}).items():
@@ -162,10 +194,11 @@ def expand_calls(repository, inspector, root_design: dict[str, Any], *, group: s
                     unresolved.append({"via": location, "reason": "return_binding_unresolved", "parameter": name})
                     continue
                 source = target_scope + "/return/" + name
-                target = scope + "/variable/" + str(output.get("code") or output.get("value") or "")
+                target = add_variable(variable_access(str(output.get("code") or output.get("value") or "")),
+                                      design_key=design_key, group_scope=scope, via=location)
                 add_node(source, "return", name=name, scope=target_scope)
-                add_node(target, "variable", scope=scope)
-                add_edge(source, target, "return_to_caller", location, branch)
+                if target:
+                    add_edge(source, target, "return_to_caller", location, branch)
             if depth >= max_depth:
                 limits.add("depth")
             elif "nodes" not in limits and "edges" not in limits:
@@ -180,9 +213,28 @@ def expand_calls(repository, inspector, root_design: dict[str, Any], *, group: s
         raise ValueError("historical call expansion accepts published snapshots only")
     root_ref = str((root_design.get("metadata") or {}).get("ref_id") or "root")
     loaded[root_ref] = root_design
-    root_groups, resolution = select_groups(data(root_design).get("actionData", []), group or "main")
-    if len(root_groups) == 1:
-        visit(root_design, root_groups[0], 0, set(), node_key)
-    else:
-        unresolved.append({"reason": "entry_group_required", "resolution": resolution})
-    return {"schema_version": "2.0", "status": "partial" if unresolved or limits else "ok", "nodes": list(nodes.values()), "edges": edges, "designs": designs, "unresolved": unresolved[:40], "limits_reached": sorted(limits), "runtime_verified": False, "database_relation_verified": False}
+    entry_group = group if group is not None or scope == "action" else "main"
+    selection = inspector.control_flow.resolve_scope(data(root_design), group=entry_group,
+        node_key=node_key, start=start, end=end, scope=scope)
+    raw_groups = data(root_design).get("actionData", [])
+    entry_groups = selection["selected_groups"]
+    if not any((node_key, start is not None, end is not None)):
+        entry_groups = [item for item in selection["groups"]
+                        if selection["selected"].get(item["group_key"]) or not item["nodes"]]
+    for selected_group in entry_groups:
+        key = selected_group["group_key"]
+        matches = [item for item in raw_groups if str(item.get("key", "")) == key]
+        if len(matches) != 1:
+            unresolved.append({"reason": "entry_group_ambiguous", "group_key": key})
+            continue
+        visit(root_design, matches[0], 0, set(), selection["selected"][key])
+    if not entry_groups:
+        unresolved.append({"reason": "entry_scope_unresolved", "resolution": selection["group_resolution"],
+                           "warnings": selection["scope_warnings"]})
+    selected_scope = {"mode": scope, "group": entry_group, "node_key": node_key,
+                      "start": start, "end": end,
+                      "groups": [{"group_key": item["group_key"], "node_keys": [str(item["nodes"][index].get("key", ""))
+                                  for index in sorted(selection["selected"][item["group_key"]])]}
+                                 for item in entry_groups]}
+    return {"schema_version": "2.0", "status": "partial" if unresolved or limits else "ok", "selected_scope": selected_scope,
+            "nodes": list(nodes.values()), "edges": edges, "designs": designs, "unresolved": unresolved[:40], "limits_reached": sorted(limits), "runtime_verified": False, "database_relation_verified": False}

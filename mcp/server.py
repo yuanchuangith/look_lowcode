@@ -346,11 +346,18 @@ def inspect_action(
     targets: Annotated[list[InspectActionTarget], Field(min_length=1, max_length=10)] | None = None,
     expected_data_sha256: Annotated[str | None, Field(pattern="^[a-f0-9]{64}$")] = None,
     batch_cursor: Annotated[str | None, Field(max_length=160)] = None,
+    match_cursor: Annotated[str | None, Field(min_length=1, max_length=2048, description="Version-bound continuation for non-target action matches. Reuse the returned next_read arguments; never combine with targets or value_path.")] = None,
     compact_values: bool = False,
     expected_binding: EvidenceBinding | None = None,
 ) -> dict[str, Any]:
     """Inspect compact node facts; opt in to params/C# only after narrowing the location.
 
+    Discovery pages keep complete node facts. match_page/next_read recover every
+    match, including later groups and matches beyond max_nodes. match_cursor binds
+    the selected design and original selectors; drift is rejected. An oversized
+    node uses record_value_page JSON fragments, with record_location for identity.
+    Do not interpret a fragment as a complete node. Exact value reads and targets
+    use their own continuation contracts, never match_cursor.
     Batch mode: targets has 1-10 exact group_key/node_key pairs with up to 8 JSON
     pointers under /paramsValue each. This mode reads only the current draft or
     published copy, with no C#. Follow only needed next_read/value_cursor entries;
@@ -384,6 +391,7 @@ def inspect_action(
             targets=targets,
             expected_data_sha256=expected_data_sha256,
             batch_cursor=batch_cursor,
+            **({"match_cursor": match_cursor} if match_cursor is not None else {}),
             **({"compact_values": True} if compact_values else {}),
             **({"expected_binding": expected_binding} if expected_binding else {}),
         )
@@ -451,6 +459,10 @@ def inspect_component_filters(
 ) -> dict[str, Any]:
     """Count all DataFilter writers; return bounded summary/full pages, without C#.
 
+    Summary uses input_assignment_catalog once and input_assignment_refs per
+    writer to locate shared globals, local writes and child-group call sites.
+    Full records keep input_assignment_candidates. These are static candidates,
+    not executed order; writer_count still counts DataFilters.
     summary is the default. full expands the current page, still within 8..64 KiB.
     Reuse the same arguments and next_cursor; source changes reject the cursor.
     A summary detail_cursor selects full detail for that record. Oversized records

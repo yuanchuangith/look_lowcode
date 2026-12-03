@@ -66,6 +66,18 @@ class SkillContractTests(unittest.TestCase):
         self.assertIn("锁定当前现象、期望规则和无匹配行为", prompt)
         self.assertIn("紧凑只读检查", prompt)
 
+    def test_filter_audit_tracks_input_writes_and_async_request_origins(self) -> None:
+        audit = (SKILL_ROOT / "references/component-filter-audit.md").read_text(encoding="utf-8")
+        for term in ("input_assignment_candidates", "input_assignment_coverage", "assignment_target",
+                     "assignment_value", "call_sites", "follow_calls=true", "writer_count"):
+            self.assertIn(term, audit)
+        runtime = (SKILL_ROOT / "references/runtime-browser-evidence.md").read_text(encoding="utf-8")
+        for term in ("stack.parent", "callFrames", "parentId", "self.<group_key>"):
+            self.assertIn(term, runtime)
+        conversation = (SKILL_ROOT / "references/conversation-contract.md").read_text(encoding="utf-8")
+        self.assertIn("保持原故障字段不变", conversation)
+        self.assertIn("先前修改点不再是已确认根因", conversation)
+
     def test_editor_requires_user_confirmation_of_concrete_plan(self) -> None:
         skill = (SKILL_ROOT / "SKILL.md").read_text(encoding="utf-8")
         prompt = (SKILL_ROOT / "agents" / "openai.yaml").read_text(encoding="utf-8")

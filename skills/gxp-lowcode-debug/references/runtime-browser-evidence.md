@@ -30,6 +30,26 @@
 5. 需要时读取请求/响应正文和调用栈，追到前端组件、公共动作或后端接口。
 6. 若仍无法定位，才搜索已加载脚本或创建临时 hook；记录 hook 范围，避免更改页面持久状态。
 
+### 保留请求的业务调用来源
+
+读取网络请求的 `initiator` 时，沿 `stack.parent` 保留每层 `callFrames` 中的业务函数名和源码位置。异步业务分组可能只出现在父栈；只取顶层 `callFrames.slice(-5)` 会留下框架帧并丢失真正来源。`parentId` 尚未解析时明确保留该缺口。
+
+可用下面的投影保留同步栈和异步父栈，不输出请求正文或身份凭据：
+
+```javascript
+const frames = [];
+let stack = request.initiator?.stack;
+for (let depth = 0; stack; depth++, stack = stack.parent) {
+  for (const frame of stack.callFrames ?? []) {
+    frames.push({depth, functionName: frame.functionName,
+      url: frame.url, lineNumber: frame.lineNumber, columnNumber: frame.columnNumber});
+  }
+  if (stack.parentId) frames.push({depth, unresolvedParentId: stack.parentId});
+}
+```
+
+将 `self.<group_key>` 等业务函数对应到已确认动作的分组，再读取其中相关变量赋值与调用点。相同筛选参数可以由多个分组生成；仅凭 `Any`、`Equal` 或旧 ID 值相同，不能认定某个 DataFilter 已执行。输出过大时聚焦业务帧并保留每层父栈是否已读完整，不先裁掉异步父栈。
+
 ## 证据边界
 
 - 不回显 Cookie、Authorization、密码、连接串、完整用户清单或无关响应正文。

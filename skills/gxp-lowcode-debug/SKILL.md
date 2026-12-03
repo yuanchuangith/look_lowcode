@@ -7,6 +7,14 @@ description: Use this skill when the user asks to 排查或复核 GXP 低代码�
 
 通过 `gxp-lowcode-readonly` MCP 从真实 ActionDesign、只读业务证据和本地 metadata-only 源码索引定位问题。先定位节点，再精读相关字段，最后查看差异与证据摘要；不自动遍历全部分页或回传整份配置。
 
+## 更改优先级：准确、精准第一，效率第二
+
+- 本技能及其工具的更改，首先保证结论准确、定位精准：核对同一对象、环境和设计副本，保留相关分支、赋值、调用来源与可复核的证据。证据不足时保留候选或未验证状态，不提前判定根因。
+- 只有在事实含义、必要检查和相关证据可恢复性不变时，才优化摘要、分页、复用和调用次数。预算不足时说明缺口及精确下一步，不能靠删证据或降低验收要求给出确定结论。
+- 导致漏查、误判或定位退化的优化必须修正或回退；更少的耗时、调用或 Token 不能抵消准确性回退。
+
+本次修复及验证依据见[更改说明](references/change-notes.md)。
+
 ## 环境与安全边界
 
 - 当前配置及其查询结果默认属于开发环境；只有用户明确说明当前连接的环境时才覆盖。“排查生产问题”不表示本机已连接生产库，不能用开发库数据确认生产结论。需要生产证据时，按 [platform-map.md 的生产批量取证规则](references/platform-map.md#生产环境数据按批取证) 给齐当前阶段的只读 SQL。
@@ -40,7 +48,7 @@ description: Use this skill when the user asks to 排查或复核 GXP 低代码�
 
 | 触发条件 | 必读内容 |
 | --- | --- |
-| 下拉、`DataFilter`、无可选值、值被清空、过滤被覆盖 | [component-filter-audit.md](references/component-filter-audit.md)：汇总同组件全部相关写入点和父条件，不能凭一个初始化节点下结论 |
+| 下拉、`DataFilter`、无可选值、值被清空、过滤被覆盖 | [component-filter-audit.md](references/component-filter-audit.md)：同时核对过滤写入点与过滤输入变量的赋值、子动作调用；按本次分支和请求来源判断覆盖 |
 | 点击、选择、留空、批量编辑，或修改后仍复现 | [branch-verification.md](references/branch-verification.md)：证明本次交互命中分支和最终写库；无法证明时不给操作性修改方案 |
 | 表、字段、备注、索引、约束、跨表关系 | [schema-relations.md](references/schema-relations.md)：开发库 Schema、可信关系、实时验证和本机否决 |
 | 摘要、省略、截断、分页、长参数或异常候选 | [diagnostic-output.md](references/diagnostic-output.md)：预算、完整性、记录与顶层元数据续读；`has_more=false` 不单独证明完整，按需补证 |

@@ -42,10 +42,19 @@ class ServerToolRegistrationTests(unittest.TestCase):
             self.assertEqual(65536, properties["max_output_bytes"]["maximum"])
             self.assertEqual(50, properties["limit"]["maximum"])
         paging = tools["inspect_action"].inputSchema["properties"]
+        match_cursor = next(item for item in paging["match_cursor"]["anyOf"] if item.get("type") == "string")
+        self.assertEqual(2048, match_cursor["maxLength"])
+        self.assertIn("non-target", paging["match_cursor"]["description"])
         self.assertIn("design_id", paging["value_offset"]["description"])
         self.assertIn("group", paging["value_path"]["description"])
         targets = next(item for item in paging["targets"]["anyOf"] if item.get("type") == "array")
         self.assertEqual((1, 10), (targets["minItems"], targets["maxItems"]))
+
+    def test_action_match_cursor_is_forwarded_without_batch_mode(self):
+        with patch("server.service") as service:
+            inspect_action("ACTION", match_cursor="opaque", group="main")
+            self.assertEqual("opaque", service.return_value.inspect_action.call_args.kwargs["match_cursor"])
+            self.assertIsNone(service.return_value.inspect_action.call_args.kwargs["targets"])
 
     def test_invalid_public_arguments_do_not_construct_database_service(self):
         app = create_mcp()

@@ -25,6 +25,8 @@
 - 数据库只读，不增加业务写入、草稿保存或发布能力。结构化工具优先，SQL 必须经过现有防护；凭据不进入工具参数、日志或报告。开发环境证据不能证明生产结论。
 - 同一动作的草稿和发布是两个副本，只有发布驱动运行。保持动作身份、设计 ID、节点 Key、环境和版本绑定；静态、数据型和真实运行证据分别表达。
 - 默认先定位再精读。过滤审计和异常输出默认 `response_detail="summary"`、16 KiB，完整模式也受预算约束；分页游标绑定查询条件和证据版本。摘要、截断、零命中或预算中断不能证明完整或不存在。细节见 [诊断输出契约](skills/gxp-lowcode-debug/references/diagnostic-output.md)。
+- 过滤审计的 `writers/writer_count` 始终表示 DataFilter。摘要将过滤输入赋值集中为 `input_assignment_catalog`，各 writer 用 `input_assignment_refs` 引用；完整记录保留 `input_assignment_candidates`。同一动作设计的全局变量跨组共享，局部变量保留分组作用域，属性写入与整变量替换分开。静态候选和分组排列不证明运行顺序；相关完整性及未解析范围见 `input_assignment_coverage` 和 [过滤审计](skills/gxp-lowcode-debug/references/component-filter-audit.md)。
+- `inspect_action` 的定位结果按完整节点事实分页，不用递归裁剪丢掉赋值表达式或匹配总数；`match_cursor` 与参数批读的 `batch_cursor` 分开。控制树和调用展开共用闭合块范围，调用图的 `selected_scope` 表明实际入口；无法展开或超过预算时保留未完成状态。详见[诊断输出契约](skills/gxp-lowcode-debug/references/diagnostic-output.md)。
 - 源码索引为 v4：每层记录实际解析字节的 SHA-256，并与 generation 原子发布；即时读取必须核对并复用同一份字节，旧索引按层重建。见 [源码证据](skills/gxp-lowcode-debug/references/source-code-evidence.md)。
 - 图谱仅保存已确认的 metadata-only 事实和完整支持集合。整案替换必须精确读取完整 `case_snapshot`，检查 `complete/replacement_safe` 并带并发令牌；不能拼接邻域。见 [图谱契约](docs/business-logic-graph-contract.md)和[图谱工作流](skills/gxp-lowcode-debug/references/business-logic-graph.md)。
 - 图查询默认 5 秒工作预算不是包含初始化、旧 JSON 导入或锁等待的严格端到端上限。提前中断返回不完整状态，不给完整计数、案例不存在或全局孤岛结论。
@@ -87,6 +89,8 @@ python scripts/run_tests.py -p test_skill_contract.py -v
 ## 安装、版本与文档维护
 
 安装/更新/迁移先完整阅读 [AI-SETUP.md](AI-SETUP.md)，并遵循 [AGENTS.md](AGENTS.md)。Codex 使用 `scripts/install_codex_plugin.py`，Claude 使用 `scripts/install_claude.py`；不要手工重建 Look marketplace 或复制插件目录。安装后按指南验证并重新加载客户端会话，普通源码修改不自动触发这些操作。
+
+2026-12-03 按用户要求重新安装，官方安装器以 `--skip-runtime` 复用现有依赖，将 Codex 更新为 `0.5.11+codex.local-20261203-002748`。从新缓存的实际 Node 启动入口完成 initialize、ping 和 45 个工具注册核对，确认新增 `match_cursor` 与集中赋值候选说明；从安装版模块验证超长事实恢复、过滤候选去重和闭合块子动作展开三条关键路径，全部通过。已有对话需新建线程后加载该版本。
 
 插件版本以 [.codex-plugin/plugin.json](.codex-plugin/plugin.json) 为准；源码索引版本、图数据格式和 CPM CLI 版本各自独立。修改公共契约时核对版本影响，不因只改文档自动提升运行版本。
 

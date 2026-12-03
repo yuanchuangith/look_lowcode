@@ -11,10 +11,11 @@ from .conversation import conversation_context
 from .repository import DesignNotFound, GxpRepository
 from .source_hints import build_source_hints
 from .canvas_references import select_groups
-from .canvas_budget import batch_parameter_read, canvas_payload, node_value_page, response_limit
+from .canvas_budget import batch_parameter_read, canvas_payload, node_value_page, payload_size, response_limit
 from .canvas_batch import batch_version_drift, inspect_action_batch, validate_batch_request
 from .canvas_evidence import scoped_csharp
 from .diagnostic_output import diagnostic_page, filter_summary, exception_summary
+from .canvas_match_page import action_match_page
 from .diagnostic_cache import diagnostic_snapshot
 from .call_flow import expand_calls
 from .business_logic_graph import BusinessLogicGraphError, GraphValidationError
@@ -436,10 +437,16 @@ class GxpReadonlyService:
         targets: list[dict[str, Any]] | None = None,
         expected_data_sha256: str | None = None,
         batch_cursor: str | None = None,
+        match_cursor: str | None = None,
         compact_values: bool = False,
         expected_binding: dict | None = None,
     ) -> dict[str, Any]:
         response_limit(max_output_bytes)
+        if match_cursor is not None:
+            if not isinstance(match_cursor, str) or not match_cursor or len(match_cursor) > 2048:
+                raise ValueError("match_cursor must be a nonempty action-match continuation token")
+            if targets is not None or value_path is not None:
+                raise ValueError("match_cursor cannot be combined with targets or value_path")
         if compact_values and targets is None:
             raise ValueError("compact_values requires targets")
         validate_batch_request(
@@ -508,22 +515,29 @@ class GxpReadonlyService:
             selected = self.inspector.inspect(design["data_json"], group=group, node_key=node_key, include_params=True)
             if len(selected) != 1:
                 raise ValueError("value paging requires one unambiguous node")
-            page = node_value_page(selected[0], value_path, value_offset, value_limit)
             continuation_binding = dict(binding)
             if design_id and not current_binding:
                 # Explicit snapshot reads keep their selected ID, including on later pages.
                 continuation_binding.pop("artifact_role", None)
-            return canvas_payload({
-                "action": design.get("metadata"),
-                "design": {key: design.get(key) for key in ("design_id", "version", "data_sha256", "csharp_sha256")},
-                "group_key": selected[0]["group_key"], "node_key": node_key,
-                "value_page": page, "runtime_verified": False,
-                "evidence_binding": binding,
-                "next_read": {"identifier": identifier, "group": selected[0]["group_key"], "node_key": node_key,
-                              "design_id": design["design_id"], "version": design["version"], "value_path": value_path,
-                              "value_offset": page["next_offset"], "value_limit": value_limit,
-                              "expected_binding": continuation_binding} if not page["complete"] else None,
-            }, max_output_bytes, identifier=identifier, tool="inspect_action")
+            count = value_limit
+            while True:
+                page = node_value_page(selected[0], value_path, value_offset, count)
+                result = {
+                    "action": design.get("metadata"),
+                    "design": {key: design.get(key) for key in ("design_id", "version", "data_sha256", "csharp_sha256")},
+                    "group_key": selected[0]["group_key"], "node_key": node_key,
+                    "value_page": page, "runtime_verified": False,
+                    "evidence_binding": binding,
+                    "next_read": {"identifier": identifier, "group": selected[0]["group_key"], "node_key": node_key,
+                                  "design_id": design["design_id"], "version": design["version"], "value_path": value_path,
+                                  "value_offset": page["next_offset"], "value_limit": value_limit,
+                                  "expected_binding": continuation_binding} if not page["complete"] else None,
+                }
+                if payload_size(result) <= max_output_bytes:
+                    return result
+                if count == 1:
+                    raise ValueError("Action value metadata exceeds max_output_bytes; increase the response budget")
+                count = max(1, count // 2)
         data_json = design["data_json"]
         if isinstance(data_json, str):
             data_json = json.loads(data_json)
@@ -598,7 +612,7 @@ class GxpReadonlyService:
                 "editing_affects_runtime": False,
             },
             "version_semantics": self._version_semantics(),
-            "nodes": limited_nodes,
+            "nodes": reported_nodes,
             "matched_node_count": matched_node_count,
             "node_count": len(limited_nodes),
             "nodes_truncated": matched_node_count > len(limited_nodes),
@@ -616,11 +630,11 @@ class GxpReadonlyService:
             )
         if result["nodes_truncated"]:
             result["nodes_next_step"] = (
-                "Narrow by group, node_key or start/end to inspect the remaining matched nodes."
+                "Follow the match_cursor request in next_read to recover the remaining matched nodes."
             )
         if focus_fields:
             result["requested_focus_fields"] = focus_fields
-            result["field_evidence"] = field_evidence[:safe_max_nodes]
+            result["field_evidence"] = field_evidence
             result["field_match_count"] = len(field_evidence)
             result["field_evidence_truncated"] = len(field_evidence) > safe_max_nodes
         result["source_hints"] = build_source_hints(
@@ -685,14 +699,22 @@ class GxpReadonlyService:
                 {**node, "facts": {key: value for key, value in node["facts"].items() if key != "references"} | {"reference_count": len(node["facts"].get("references", []))}}
                 for node in result["nodes"]
             ]
-        current_query = not (design_id or at_time)
+        current_query = bool(not at_time and not design.get("is_deleted")
+                             and binding.get("artifact_role") in {"published", "draft"})
         if current_query and (too_broad_for_params or (not include_params and (focus_fields or terms or node_key))):
             next_read = batch_parameter_read(identifier, design, limited_nodes, field_evidence)
             if next_read:
                 next_read["arguments"]["expected_binding"] = binding
                 result["next_read"] = [next_read]
-        return canvas_payload(result, max_output_bytes, identifier=identifier, tool="inspect_action",
-                              allow_current_batch=current_query)
+        request = {
+            "identifier": identifier, "version": version, "group": group, "terms": terms,
+            "node_key": node_key, "start": start, "end": end, "include_params": include_params,
+            "csharp_line": csharp_line, "csharp_context": csharp_context, "design_id": design_id,
+            "at_time": at_time, "focus_fields": focus_fields, "include_generated_csharp": include_generated_csharp,
+            "max_nodes": safe_max_nodes, "max_output_bytes": max_output_bytes,
+        }
+        return action_match_page(result, design=design, request=request, max_nodes=safe_max_nodes,
+                                 max_output_bytes=max_output_bytes, match_cursor=match_cursor)
 
     def inspect_control_flow(
         self,
@@ -768,7 +790,7 @@ class GxpReadonlyService:
         published = design.get("version") == "published"
         current_runtime_copy = published and not bool(design.get("is_deleted"))
         if follow_calls:
-            flow["call_flow"] = expand_calls(self.repository, self.inspector, design, group=group, node_key=node_key, version=version, at_time=at_time, max_depth=max_call_depth, max_actions=max_actions, max_nodes=max_nodes, max_edges=max_edges, start=start, end=end)
+            flow["call_flow"] = expand_calls(self.repository, self.inspector, design, group=group, node_key=node_key, version=version, at_time=at_time, max_depth=max_call_depth, max_actions=max_actions, max_nodes=max_nodes, max_edges=max_edges, start=start, end=end, scope=scope)
         result = {
             "evidence_binding": binding,
             "action": design.get("metadata"),
@@ -897,6 +919,8 @@ class GxpReadonlyService:
             component_filters=filters,
         )
         writers = filters.pop("writers", [])
+        if "input_assignment_catalog" in filters:
+            result["input_assignment_catalog"] = filters.pop("input_assignment_catalog")
         for writer in writers:
             writer["params_read"] = {"tool": "inspect_action", "arguments": {"identifier": identifier,
                 "version": design.get("version", version), "design_id": design.get("design_id"),

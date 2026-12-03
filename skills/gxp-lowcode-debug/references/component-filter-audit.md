@@ -45,6 +45,7 @@
 
 - 调用 `inspect_component_filters(identifier, component, include_params=false)`。
 - 必须核对同组件全部 writers 的入口、顺序和父条件，不能停在第一个初始化节点；先用摘要定位，再按需精读相关字段，不自动遍历所有页或拼回整份配置。
+- 摘要中按 writer 的 `input_assignment_refs` 查顶层 `input_assignment_catalog`，完整模式读取该 writer 的 `input_assignment_candidates`；同时检查 `input_assignment_coverage`。过滤表达式引用的变量可被其他分组重新赋值，即使 DataFilter 本身没有改变。`writer_count` 只统计 DataFilter，不能作为变量写入点的总数。
 - 仅当某个 writer 的扁平过滤事实不足时，使用精确组件 key 再传 `include_params=true`。
 - 不主动读取生成 C#；过滤配置判断通常不需要 C#。
 
@@ -63,6 +64,14 @@
 - 覆盖关系：后执行 writer 是否会替换前一过滤；互斥分支分别判断，不能合并成一条必经路径。
 
 初始化满足规则不代表最终满足。任一可达的字段变更或事件 writer 恢复为更宽候选范围，最终结论仍可能是不满足。
+
+### 查询正确但后续请求又用旧值
+
+先从异常请求的筛选值追到它读取的变量，再查该变量的所有赋值候选和调用入口。同一动作设计内的全局变量跨分组共享；同名局部变量须保留各自作用域。区分整个变量与属性路径：修改 `.title` 不等于修改 `.id`，替换整个对象则可能影响两者。动态属性无法确定时保留未解析范围。子动作的标题不决定它会修改什么变量，检查实际 `assignment_target` 和 `assignment_value`。
+
+`input_assignment_candidates` 是静态候选。按 `call_sites` 和父条件核对本次路径，必要时用 `inspect_control_flow(follow_calls=true)` 追直接子动作；分组排列和 `execution_order` 不证明实际事件发生顺序。动态代码等未解析范围见 coverage，不能把没有候选当作不存在其他赋值。运行请求的同步与异步调用栈按 [运行页面取证](runtime-browser-evidence.md#保留请求的业务调用来源) 对应到分组。
+
+当同一全局变量已被新查询结果赋值，而请求仍使用旧值时，应优先检查后续重新赋值，不能无证据解释为“全局变量只在当次动作有效”或要求把字段写库。请求中旧值与表单旧值相同只是来源线索，只有找到实际读取、赋值和调用关系才可归因。
 
 ## 5. 输出矩阵
 

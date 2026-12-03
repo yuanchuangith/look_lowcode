@@ -23,6 +23,8 @@
 
 ## 已交付实施与测量
 
+[新试卷下拉输入被子动作覆盖的漏查复核](dropdown-input-overwrite-investigation-20261202.md)记录原会话的具体误判、异步栈裁剪、过滤输入赋值审计缺口及对应修复。
+
 2026-10-28 的 CPM 搜索查全状态、异常入口分页统一、工具输入约束及逐文件解析复用见[修复记录](speed-accuracy-repairs-20261028.md)。源码验证与客户端安装状态分别说明。
 
 2026-10-27 新增[诊断分页缓存成对测量](diagnostic-cache-benchmark-20261027.json)及[有限补查契约](../skills/gxp-lowcode-debug/references/diagnostic-fallback.md)。本次跨库交付、独立路由评测与限制记录在 Write 的 `docs/look-write-optimization-delivery-2026-10-27.md`，不追改下列历史附件。

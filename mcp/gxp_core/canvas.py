@@ -4,7 +4,9 @@ import hashlib
 import json
 import re
 from typing import Any
-from .canvas_references import called_identity, expression_references, node_references, select_groups
+from .canvas_references import (called_identity, expression_references, expression_variable_accesses,
+                                node_references, select_groups, variable_access)
+from .source_lex import LexedSource
 
 
 def _compact(value: Any) -> str:
@@ -313,6 +315,49 @@ def _contains_identifier(value: Any, identifier: str) -> bool:
     return any(reference["symbol"].casefold() == identifier.casefold() for reference in expression_references(str(value or ""), "read", "expression"))
 
 
+def _has_custom_code(node: dict[str, Any]) -> bool:
+    inputs = ((node.get("paramsValue") or {}).get("inputParams") or {})
+    for key in ("code", "content", "script"):
+        value = inputs.get(key)
+        text = _parameter(value) if isinstance(value, dict) else str(value or "")
+        if LexedSource(text, language="csharp").tokens:
+            return True
+    return False
+
+
+def _filter_input_variables(where: Any) -> list[dict[str, Any]]:
+    variables = []
+    if not isinstance(where, dict):
+        return variables
+    for item in where.get("Filters", []) or []:
+        if not isinstance(item, dict):
+            continue
+        if isinstance(item.get("Filters"), list):
+            variables.extend(_filter_input_variables(item))
+            continue
+        operand = item.get("ParamInput")
+        if not isinstance(operand, dict) or str(operand.get("paramTypes", "")).lower() in {"literal", "constant", "string", "number", "boolean", "dictionaryvariable"}:
+            continue
+        for access in expression_variable_accesses(_parameter(operand)):
+            if access not in variables:
+                variables.append(access)
+    return variables
+
+
+def _input_assignment_summary(candidate):
+    result = {key: candidate[key] for key in ("candidate_id", "action_group", "group_key", "canvas_line", "node_key",
+              "assignment_target", "assignment_attribute", "assignment_value", "write_kind")
+              if key in candidate and candidate[key] is not None}
+    result["assignment_access"] = {key: candidate["assignment_access"][key]
+                                   for key in ("scope", "name", "path", "path_complete")}
+    result["structure_status"] = (candidate.get("control_flow") or {}).get("structure_status")
+    result["parent_count"] = len(candidate.get("parent_conditions", []))
+    result["call_sites"] = [{**{key: site[key] for key in ("action_group", "group_key", "canvas_line", "node_key") if key in site},
+                             "parent_count": len(site.get("parent_conditions", []))}
+                            for site in candidate.get("call_sites", [])]
+    return result
+
+
 def node_facts(node: dict[str, Any]) -> dict[str, Any]:
     params = node.get("paramsValue", {}) or {}
     input_params = params.get("inputParams", {}) or {}
@@ -332,10 +377,26 @@ def node_facts(node: dict[str, Any]) -> dict[str, Any]:
         )
         facts["variable_value"] = _parameter(input_params.get("variableValue"))
     elif element_key == "SetVariableValue":
-        facts["assignment_target"] = _parameter(input_params.get("variableName"))
-        facts["assignment_target_type"] = str(
+        base = _parameter(input_params.get("variableName"))
+        attribute = input_params.get("attributeName")
+        target = base + "." + attribute if isinstance(attribute, str) and attribute else base
+        access = variable_access(base)
+        if attribute:
+            if access and isinstance(attribute, str) and re.fullmatch(r"[A-Za-z_$][\w$]*", attribute):
+                access = {**access, "path": [*access["path"], attribute] if access["path_complete"] else access["path"],
+                          "expression": target}
+            elif access:
+                access = {**access, "path_complete": False, "expression": target,
+                          "unresolved_reason": "unresolved_attribute_name"}
+        facts["assignment_target"] = target
+        facts["assignment_base"] = base
+        facts["assignment_attribute"] = attribute
+        facts["assignment_access"] = access
+        facts["assignment_unresolved"] = (access.get("unresolved_reason") if access else "unresolved_assignment_target")
+        facts["assignment_base_type"] = str(
             (input_params.get("variableName") or {}).get("dataType", "")
         )
+        facts["assignment_target_type"] = facts["assignment_base_type"] if not attribute else ""
         facts["assignment_value"] = _parameter(input_params.get("attributeValue"))
     elif element_key in {"ForEachArray", "ForEachDynamicArray"}:
         facts["loop_source"] = _parameter(input_params.get("list"))
@@ -1007,6 +1068,7 @@ class ControlFlowAnalyzer:
         nodes_by_id: dict[str, dict[str, Any]] = {}
         edges: list[dict[str, Any]] = []
         control_ids: set[str] = set()
+        variable_gaps: list[dict[str, Any]] = []
 
         def add_node(identifier: str, kind: str, label: str, **extra: Any) -> None:
             nodes_by_id.setdefault(identifier, {"id": identifier, "type": kind, "label": self._label(label), **extra})
@@ -1016,6 +1078,22 @@ class ControlFlowAnalyzer:
                 return
             edge_id = f"{relation}:{source}:{target}:{len(edges)}"
             edges.append({"id": edge_id, "source": source, "target": target, "type": relation, **extra})
+
+        def add_variable(expression: str, group_key: str, canvas_id: str, *, access=None, unresolved=None) -> str | None:
+            access = access or variable_access(expression)
+            if unresolved or not access or not access["path_complete"] or access["name"] is None:
+                variable_gaps.append({"via": canvas_id, "expression": expression,
+                    "reason": unresolved or (access or {}).get("unresolved_reason") or "variable_target_unresolved"})
+                return None
+            if access["scope"] == "global":
+                identifier = "variable:global:" + json.dumps(access["name"], ensure_ascii=True)
+            else:
+                identifier = f"variable:{group_key}:{access['name']}"
+            if access["path"]:
+                identifier += ":path:" + json.dumps(access["path"], ensure_ascii=True, separators=(",", ":"))
+            add_node(identifier, "variable", expression, variable_scope=access["scope"], name=access["name"],
+                     property_path=access["path"])
+            return identifier
 
         for group in groups:
             indices = selected.get(group["group_key"], set())
@@ -1095,20 +1173,21 @@ class ControlFlowAnalyzer:
                         add_edge(canvas_id, target, "maps_field")
                     defined = str(facts.get("defined_variable", ""))
                     if defined:
-                        target = f"variable:{group['group_key']}:{defined}"
-                        add_node(target, "variable", defined)
-                        add_edge(canvas_id, target, "defines")
+                        target = add_variable(defined, group["group_key"], canvas_id)
+                        if target:
+                            add_edge(canvas_id, target, "defines")
                     assigned = str(facts.get("assignment_target", ""))
                     if assigned:
-                        target = f"variable:{group['group_key']}:{assigned}"
-                        add_node(target, "variable", assigned)
-                        add_edge(canvas_id, target, "assigns")
+                        target = add_variable(assigned, group["group_key"], canvas_id,
+                            access=facts.get("assignment_access"), unresolved=facts.get("assignment_unresolved"))
+                        if target:
+                            add_edge(canvas_id, target, "assigns")
 
         all_nodes = list(nodes_by_id.values())
         control_nodes = [item for item in all_nodes if item["id"] in control_ids]
         truncated = {"nodes": False, "edges": False, "control_tree_omitted": False}
         if len(control_nodes) > max_nodes:
-            return {"nodes": [], "edges": []}, {
+            return {"nodes": [], "edges": [], "unresolved_variables": variable_gaps}, {
                 "nodes": True,
                 "edges": bool(edges),
                 "control_tree_omitted": True,
@@ -1120,7 +1199,7 @@ class ControlFlowAnalyzer:
         control_edges = [edge for edge in candidate_edges if edge["type"] in {"sequence", "contains", "branch_of", "closes"}]
         other_edges = [edge for edge in candidate_edges if edge not in control_edges]
         if len(control_edges) > max_edges:
-            return {"nodes": [], "edges": []}, {
+            return {"nodes": [], "edges": [], "unresolved_variables": variable_gaps}, {
                 "nodes": len(all_nodes) > max_nodes,
                 "edges": True,
                 "control_tree_omitted": True,
@@ -1129,7 +1208,7 @@ class ControlFlowAnalyzer:
         kept_edges = control_edges + other_edges[: max_edges - len(control_edges)]
         truncated["nodes"] = len(kept_nodes) < len(all_nodes)
         truncated["edges"] = len(kept_edges) < len(candidate_edges) or len(candidate_edges) < len(edges)
-        return {"nodes": kept_nodes, "edges": kept_edges}, truncated
+        return {"nodes": kept_nodes, "edges": kept_edges, "unresolved_variables": variable_gaps}, truncated
 
     def _mermaid(self, graph: dict[str, Any], relations: set[str]) -> str:
         lines = ["flowchart TD"]
@@ -1158,7 +1237,7 @@ class ControlFlowAnalyzer:
             lines.append(f'  {source} -->|{self._label(edge.get("type", ""), 24)}| {target}')
         return "\n".join(lines)
 
-    def inspect(
+    def resolve_scope(
         self,
         data: dict[str, Any] | str,
         *,
@@ -1167,30 +1246,15 @@ class ControlFlowAnalyzer:
         start: int | None = None,
         end: int | None = None,
         scope: str = "auto",
-        include_relations: bool = True,
-        relation_types: list[str] | None = None,
-        render: str | list[str] | None = None,
-        scenarios: Any = None,
-        max_nodes: int = 120,
-        max_edges: int = 240,
     ) -> dict[str, Any]:
+        """Select complete control blocks once for trees and call expansion."""
         if scope not in {"auto", "group", "action"}:
             raise ValueError("scope must be auto, group or action")
-        max_nodes = max(1, min(int(max_nodes), 300))
-        max_edges = max(1, min(int(max_edges), 600))
         analysis = self.analyze(data)
         identities = [{"key": item["group_key"], "title": item["group_title"]} for item in analysis["groups"]]
         selected_identities, group_resolution = select_groups(identities, group)
         selected_keys = {item["key"] for item in selected_identities}
         groups = [item for item in analysis["groups"] if item["group_key"] in selected_keys]
-        summaries = [
-            {
-                key: item[key]
-                for key in ("group_key", "group_title", "group_index", "structure_status", "node_count")
-            }
-            | {"block_count": len(item["blocks"]), "warning_count": len(item["warnings"])}
-            for item in groups
-        ]
         summary_only = scope == "auto" and not any((group, node_key, start is not None, end is not None))
         selected: dict[str, set[int]] = {}
         if not summary_only:
@@ -1238,6 +1302,47 @@ class ControlFlowAnalyzer:
                     "message": f"No canvas node matched {node_key!r} in the selected groups.",
                 }
             )
+        return {
+            "analysis": analysis,
+            "groups": groups,
+            "selected": selected,
+            "selected_groups": selected_groups,
+            "group_resolution": group_resolution,
+            "summary_only": summary_only,
+            "scope_warnings": scope_warnings,
+        }
+
+    def inspect(
+        self,
+        data: dict[str, Any] | str,
+        *,
+        group: str | None = None,
+        node_key: str | None = None,
+        start: int | None = None,
+        end: int | None = None,
+        scope: str = "auto",
+        include_relations: bool = True,
+        relation_types: list[str] | None = None,
+        render: str | list[str] | None = None,
+        scenarios: Any = None,
+        max_nodes: int = 120,
+        max_edges: int = 240,
+    ) -> dict[str, Any]:
+        max_nodes = max(1, min(int(max_nodes), 300))
+        max_edges = max(1, min(int(max_edges), 600))
+        selection = self.resolve_scope(data, group=group, node_key=node_key, start=start, end=end, scope=scope)
+        analysis, groups = selection["analysis"], selection["groups"]
+        selected, selected_groups = selection["selected"], selection["selected_groups"]
+        group_resolution = selection["group_resolution"]
+        summary_only, scope_warnings = selection["summary_only"], selection["scope_warnings"]
+        summaries = [
+            {
+                key: item[key]
+                for key in ("group_key", "group_title", "group_index", "structure_status", "node_count")
+            }
+            | {"block_count": len(item["blocks"]), "warning_count": len(item["warnings"])}
+            for item in groups
+        ]
         graph, truncation = self._build_graph(
             selected_groups,
             selected,
@@ -1391,6 +1496,8 @@ class CanvasInspector:
             raise ValueError("Component identifier must be 1-200 characters")
 
         all_writers: list[dict[str, Any]] = []
+        assignments, unresolved_assignments, dynamic_nodes, external_calls = [], [], [], []
+        call_sites: dict[str, list[dict[str, Any]]] = {}
         for group_index, action_group in enumerate(data.get("actionData", []) or []):
             group_title = str(action_group.get("title", ""))
             group_key = str(action_group.get("key", ""))
@@ -1403,9 +1510,9 @@ class CanvasInspector:
                 if node.get("key")
             }
             for index, node in enumerate(nodes):
-                if str(node.get("elementKey", "")) != "DataFilter":
+                element = str(node.get("elementKey", ""))
+                if element not in {"DataFilter", "SetVariableValue", "CallAction", "CallPublicAction", "CustomCode"}:
                     continue
-                identity = _component_identity(node)
                 parents = []
                 flow = control["node_control_flow"][index]
                 for parent_key in flow.get("enclosing_path", []) or []:
@@ -1430,6 +1537,39 @@ class CanvasInspector:
                     parent["structure_status"] = flow.get("structure_status")
                     parent["pairing_definitive"] = flow.get("pairing_definitive")
                     parents.append(parent)
+                location = {
+                    "action_group": group_title, "group_key": group_key,
+                    **_node_ref(index, node), "parent_conditions": parents,
+                }
+                if element == "SetVariableValue":
+                    facts = node_facts(node)
+                    access = facts.get("assignment_access")
+                    if access and access["name"] is not None and access["path_complete"]:
+                        assignments.append({**location, "assignment_access": access,
+                            "assignment_target": facts["assignment_target"],
+                            "assignment_attribute": facts.get("assignment_attribute"),
+                            "assignment_value": facts.get("assignment_value", ""),
+                            "control_flow": flow})
+                    else:
+                        unresolved_assignments.append({**location,
+                            "assignment_target": facts["assignment_target"],
+                            "assignment_attribute": facts.get("assignment_attribute"),
+                            "reason": facts.get("assignment_unresolved") or "unresolved_assignment_target"})
+                    continue
+                if element in {"CallAction", "CallPublicAction"}:
+                    called = node_facts(node).get("called_action") or {}
+                    target = called.get("target_group_key")
+                    target_count = sum(str(group.get("key", "")) == target for group in data.get("actionData", []) or []) if target else 0
+                    if element == "CallAction" and target_count == 1:
+                        call_sites.setdefault(target, []).append({**location, "target_group_key": target})
+                    else:
+                        external_calls.append(location)
+                    continue
+                if element == "CustomCode":
+                    if _has_custom_code(node):
+                        dynamic_nodes.append(location)
+                    continue
+                identity = _component_identity(node)
                 input_params = ((node.get("paramsValue") or {}).get("inputParams") or {})
                 where = (
                     (input_params.get("selectDataConfig") or {}).get("whereConditions")
@@ -1451,6 +1591,7 @@ class CanvasInspector:
                         "summary": condition_summary(where),
                         "filters": _where_filters(input_params),
                     },
+                    "_input_variables": _filter_input_variables(where),
                     "parent_conditions": parents,
                     "control_flow": flow,
                     "previous_node": _node_ref(index - 1, nodes[index - 1])
@@ -1550,9 +1691,45 @@ class CanvasInspector:
                 item["internal_index"],
             )
         )
+        catalog = {}
         for execution_order, item in enumerate(matching, start=1):
             item["execution_order"] = execution_order
             item["may_overwrite_earlier_filter"] = execution_order > 1
+            variables = item.pop("_input_variables")
+            candidates = []
+            for assignment in assignments:
+                access = assignment["assignment_access"]
+                scope, name = access["scope"], access["name"]
+                if scope == "local" and assignment["group_key"] != item["group_key"]:
+                    continue
+                matching_inputs = [variable for variable in variables
+                    if variable["scope"] == scope and variable["name"] == name and variable["path_complete"]
+                    and (variable["path"][:len(access["path"])] == access["path"]
+                         or access["path"][:len(variable["path"])] == variable["path"])]
+                if not matching_inputs:
+                    continue
+                candidate = dict(assignment)
+                candidate["candidate_id"] = assignment["group_key"] + "/" + assignment["node_key"]
+                candidate["input_variable"] = {"scope": scope, "name": name}
+                if scope == "local":
+                    candidate["input_variable"]["group_key"] = item["group_key"]
+                candidate["call_sites"] = call_sites.get(assignment["group_key"], [])
+                candidate["write_kind"] = "whole_variable" if not access["path"] else "property"
+                candidates.append(candidate)
+                catalog.setdefault(candidate["candidate_id"], candidate)
+            item["input_assignment_candidates"] = candidates
+            item["input_assignment_refs"] = [candidate["candidate_id"] for candidate in candidates]
+            item["input_assignment_coverage"] = {
+                "scope": "selected_action_design",
+                "evidence_kind": "static_assignment_candidates_not_execution_order",
+                "supported_assignment_node_types": ["SetVariableValue"],
+                "runtime_verified": False,
+                "unresolved_filter_inputs": [variable for variable in variables if not variable["path_complete"]],
+                "unresolved_assignment_targets": unresolved_assignments if variables else [],
+                "dynamic_code_unresolved": bool(variables and dynamic_nodes),
+                "dynamic_code_nodes": dynamic_nodes if variables else [],
+                "external_or_unresolved_call_sites": external_calls if variables else [],
+            }
         stages = list(dict.fromkeys(item["execution_stage"] for item in matching))
         return {
             "component_query": component,
@@ -1563,6 +1740,7 @@ class CanvasInspector:
             "writer_count": len(matching),
             "execution_stages": stages,
             "writers": matching,
+            "input_assignment_catalog": [_input_assignment_summary(candidate) for candidate in catalog.values()],
             "overwrite_warning": (
                 "A later DataFilter writer can replace an earlier filter when its branch/event executes; "
                 "evaluate every writer and parent condition before deciding the final dropdown scope."

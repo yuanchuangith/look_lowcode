@@ -32,15 +32,16 @@ def _continuation_guidance(result, tool, collection):
 
 def diagnostic_page(records, *, identity, envelope, response_detail="summary", max_output_bytes=16384,
                     cursor=None, limit=10, summarize=lambda item: item, collection="records", snapshot_fingerprint=None,
-                    continuation_tool=None, wrap_response=None):
+                    continuation_tool=None, wrap_response=None, max_page_records=50,
+                    preserve_envelope_when_fits=False):
     response_limit(max_output_bytes)
     def output(value):
         return wrap_response(value) if wrap_response is not None else value
 
     def output_size(value):
         return payload_size(output(value))
-    if response_detail not in {"summary", "full"} or type(limit) is not int or not 1 <= limit <= 50:
-        raise ValueError("response_detail must be summary/full; limit must be 1..50")
+    if response_detail not in {"summary", "full"} or type(limit) is not int or not 1 <= limit <= max_page_records:
+        raise ValueError(f"response_detail must be summary/full; limit must be 1..{max_page_records}")
     snapshot = snapshot_fingerprint or hashlib.sha256(_json(identity).encode("utf-8")).hexdigest()
 
     def token(offset, part=0, detail=response_detail, envelope_part=-1):
@@ -74,9 +75,39 @@ def diagnostic_page(records, *, identity, envelope, response_detail="summary", m
                     offset=offset, returned_count=0, next_cursor=None, has_more=False,
                     response_complete=False, evidence_complete=False,
                     conclusion_gate="read_required_details_and_all_relevant_pages_before_conclusion")
+
+    def continued(value, next_offset, next_part=0, next_envelope=-1, *, complete=False):
+        page = dict(value)
+        more = next_offset < len(records) or next_envelope >= 0
+        page.update(returned_count=len(page.get(collection, [])), has_more=more,
+                    next_cursor=token(next_offset, next_part, envelope_part=next_envelope) if more else None,
+                    response_complete=complete, evidence_complete=response_detail == "full" and complete)
+        _continuation_guidance(page, continuation_tool, collection)
+        return page
+
     metadata = copy.deepcopy(envelope)
     if output_size({**metadata, **protocol}) > max_output_bytes // 3:
-        metadata = bounded_payload(metadata, max_output_bytes // 4)
+        first_record = ([summarize(copy.deepcopy(records[offset])) if response_detail == "summary"
+                         else copy.deepcopy(records[offset])] if offset < len(records) else [])
+        if first_record and response_detail == "summary":
+            first_record[0]["detail_cursor"] = token(offset, detail="full")
+        catalog = metadata.get("input_assignment_catalog") or (metadata.get("component_filters") or {}).get("input_assignment_catalog")
+        first_page = continued({**metadata, **protocol, "envelope_complete": True, collection: first_record},
+                               offset + len(first_record), complete=offset + len(first_record) == len(records) and not cursor)
+        if not (catalog or preserve_envelope_when_fits) or output_size(first_page) > max_output_bytes:
+            metadata = bounded_payload(metadata, max_output_bytes // 4)
+    if offset < len(records):
+        probe_item = copy.deepcopy(records[offset]) if response_detail == "full" else summarize(copy.deepcopy(records[offset]))
+        if response_detail == "summary":
+            probe_item["detail_cursor"] = token(offset, detail="full")
+        probe = {**protocol, collection: [], "envelope_complete": False,
+                 "record_value_page": {"record_index": offset, "offset": part, "text": "{",
+                                       "total_characters": len(_json(probe_item)), "encoding": "json"}}
+        fixed = continued(probe, offset, part + 1, 0)
+        if output_size(continued({**metadata, **probe}, offset, part + 1, 0)) > max_output_bytes:
+            metadata = bounded_payload(metadata, max(0, max_output_bytes - output_size(fixed)))
+            if output_size(continued({**metadata, **probe}, offset, part + 1, 0)) > max_output_bytes:
+                metadata = {}
     envelope_truncated = metadata != envelope
     if envelope_part is None or envelope_truncated and envelope_part == -1:
         envelope_part = 0 if envelope_truncated else -1
@@ -95,14 +126,18 @@ def diagnostic_page(records, *, identity, envelope, response_detail="summary", m
                       "envelope_sha256": hashlib.sha256(envelope_text.encode("utf-8")).hexdigest(),
                       "continuation_complete": False}
         result["envelope_value_page"] = value_page
-        while output_size(result) > max_output_bytes - 1024 and len(chunk) > 1:
+        while True:
+            next_envelope = envelope_part + len(chunk)
+            more = next_envelope < len(envelope_text)
+            value_page["continuation_complete"] = not more
+            planned = continued(result, offset, next_envelope=next_envelope if more else -1)
+            if output_size(planned) <= max_output_bytes:
+                result = planned
+                break
+            if len(chunk) == 1:
+                raise ValueError("DIAGNOSTIC_ENVELOPE_TOO_LARGE")
             chunk = chunk[:len(chunk) // 2]
             value_page["text"] = chunk
-        envelope_part += len(chunk)
-        more = envelope_part < len(envelope_text)
-        value_page["continuation_complete"] = not more
-        result.update(has_more=more, next_cursor=token(offset, envelope_part=envelope_part) if more else None)
-        _continuation_guidance(result, continuation_tool, collection)
         if output_size(result) > max_output_bytes:
             raise ValueError("DIAGNOSTIC_ENVELOPE_TOO_LARGE")
         return output(result)
@@ -115,7 +150,9 @@ def diagnostic_page(records, *, identity, envelope, response_detail="summary", m
         if response_detail == "summary":
             item["detail_cursor"] = token(offset, detail="full", envelope_part=envelope_part)
         candidate = {**result, collection: result[collection] + [item]}
-        if part == 0 and output_size(candidate) <= max_output_bytes - 1024:
+        planned = continued(candidate, offset + 1, next_envelope=envelope_part,
+                            complete=not envelope_truncated and offset + 1 == len(records) and not cursor)
+        if part == 0 and output_size(planned) <= max_output_bytes:
             result[collection].append(item)
             offset += 1
             continue
@@ -128,7 +165,14 @@ def diagnostic_page(records, *, identity, envelope, response_detail="summary", m
         chunk = text[part:part + size]
         result["record_value_page"] = {"record_index": offset, "offset": part, "text": chunk,
                                        "total_characters": len(text), "encoding": "json"}
-        while output_size(result) > max_output_bytes - 1024 and len(chunk) > 1:
+        while True:
+            next_part = part + len(chunk)
+            next_offset = offset + int(next_part == len(text))
+            planned = continued(result, next_offset, 0 if next_part == len(text) else next_part, envelope_part)
+            if output_size(planned) <= max_output_bytes:
+                break
+            if len(chunk) == 1:
+                raise ValueError("DIAGNOSTIC_ENVELOPE_TOO_LARGE")
             chunk = chunk[:len(chunk) // 2]
             result["record_value_page"]["text"] = chunk
         part += len(chunk)
@@ -149,10 +193,23 @@ def diagnostic_page(records, *, identity, envelope, response_detail="summary", m
 
 
 def filter_summary(item):
-    result = {key: item[key] for key in ("group_key", "node_key", "canvas_row", "internal_index", "component",
+    result = {key: item[key] for key in ("action_group", "group_key", "node_key", "canvas_line", "canvas_row", "internal_index", "component",
               "execution_stage", "execution_order", "may_overwrite_earlier_filter", "params_read") if key in item}
     result["parent_count"] = len(item.get("parent_conditions", []))
     result["filter_count"] = len((item.get("filter_facts") or {}).get("filters", []))
+    result["structure_status"] = (item.get("control_flow") or {}).get("structure_status")
+    if "input_assignment_candidates" in item:
+        result["input_assignment_refs"] = item["input_assignment_refs"]
+        result["input_assignment_candidate_count"] = len(item["input_assignment_candidates"])
+        coverage = item["input_assignment_coverage"]
+        gaps = dict(
+            dynamic_code_node_count=len(coverage["dynamic_code_nodes"]),
+            external_or_unresolved_call_site_count=len(coverage["external_or_unresolved_call_sites"]),
+            unresolved_filter_input_count=len(coverage["unresolved_filter_inputs"]),
+            unresolved_assignment_target_count=len(coverage["unresolved_assignment_targets"]),
+        )
+        if any(gaps.values()):
+            result["input_assignment_coverage"] = {key: value for key, value in gaps.items() if value}
     result["details_omitted"] = True
     return result
 
