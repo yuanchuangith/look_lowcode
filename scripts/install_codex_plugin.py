@@ -139,12 +139,16 @@ def _marketplace_roots(codex: str) -> dict[str, Path]:
     return roots
 
 
-def install_plugin(*, skip_runtime: bool = False) -> dict[str, str | bool]:
+def install_plugin(*, skip_runtime: bool = False, reuse_dependencies: bool = False) -> dict[str, str | bool]:
+    if skip_runtime and reuse_dependencies:
+        raise ValueError("--skip-runtime and --reuse-dependencies cannot be combined")
     if skip_runtime:
         python = runtime_root() / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
         if not python.is_file():
             raise RuntimeError("Existing Look runtime was not found; install without --skip-runtime first")
         subprocess.run([str(python), "-c", "import mcp, keyring, pymysql"], check=True, capture_output=True)
+    elif reuse_dependencies:
+        install_runtime(reuse_dependencies=True)
     else:
         install_runtime()
     root = runtime_root() / "codex-marketplace"
@@ -175,6 +179,7 @@ def install_plugin(*, skip_runtime: bool = False) -> dict[str, str | bool]:
         "marketplace_created": marketplace_created,
         "previous_plugin_backup": str(backup) if backup else "",
         "runtime_reused": skip_runtime,
+        "dependencies_reused": reuse_dependencies,
         "install_result": result.stdout.strip(),
         "next": "Start a new Codex thread so the updated skill and MCP tools are loaded.",
     }
@@ -184,9 +189,11 @@ def install_plugin(*, skip_runtime: bool = False) -> dict[str, str | bool]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Install Look as a portable local Codex plugin")
-    parser.add_argument("--skip-runtime", action="store_true", help="Reuse existing dependencies without changing active Python/CPM runtimes")
+    runtime_options = parser.add_mutually_exclusive_group()
+    runtime_options.add_argument("--skip-runtime", action="store_true", help="Reuse existing dependencies without changing active Python/CPM runtimes")
+    runtime_options.add_argument("--reuse-dependencies", action="store_true", help="Update CPM and Look runtime using the existing Python environment without running pip")
     args = parser.parse_args()
-    install_plugin(skip_runtime=args.skip_runtime)
+    install_plugin(skip_runtime=args.skip_runtime, reuse_dependencies=args.reuse_dependencies)
     return 0
 
 

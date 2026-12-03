@@ -157,7 +157,7 @@ def _install_global_cpm(root: Path, python: Path, look_runtime: Path) -> tuple[P
     return shim, bin_dir.resolve() in entries
 
 
-def install_runtime() -> dict[str, str | bool]:
+def install_runtime(*, reuse_dependencies: bool = False) -> dict[str, str | bool]:
     if sys.version_info < MIN_PYTHON:
         raise RuntimeError(f"Python >= {MIN_PYTHON[0]}.{MIN_PYTHON[1]} is required")
     root = runtime_root()
@@ -165,10 +165,18 @@ def install_runtime() -> dict[str, str | bool]:
     node, node_version = _node_runtime()
     npm = _command("npm.cmd", "npm")
     python = _venv_python(root)
-    if not python.is_file():
-        _run([sys.executable, "-m", "venv", str(root / ".venv")])
-    _run([str(python), "-m", "pip", "install", "--disable-pip-version-check", "--upgrade", "pip"])
-    _run([str(python), "-m", "pip", "install", "--disable-pip-version-check", "-r", str(PLUGIN_ROOT / "requirements.txt")])
+    if reuse_dependencies:
+        if not python.is_file():
+            raise RuntimeError("--reuse-dependencies requires an existing Look Python environment; install without this option first")
+        try:
+            _run([str(python), "-c", "import mcp, keyring, pymysql"])
+        except subprocess.CalledProcessError as exc:
+            raise RuntimeError("Existing Look Python dependencies are incomplete; install without --reuse-dependencies to repair them") from exc
+    else:
+        if not python.is_file():
+            _run([sys.executable, "-m", "venv", str(root / ".venv")])
+        _run([str(python), "-m", "pip", "install", "--disable-pip-version-check", "--upgrade", "pip"])
+        _run([str(python), "-m", "pip", "install", "--disable-pip-version-check", "-r", str(PLUGIN_ROOT / "requirements.txt")])
     cli_root, version = _install_cli(root, npm)
     look_runtime = _install_look_runtime(root, version)
     # An installed new CLI must also become the target used by actual pulls.
@@ -190,6 +198,7 @@ def install_runtime() -> dict[str, str | bool]:
         "cli_version": version,
         "cpm_command": str(shim),
         "command_on_path": on_path,
+        "dependencies_reused": reuse_dependencies,
     }
     print(json.dumps(result, ensure_ascii=False, indent=2))
     if not on_path:
@@ -200,11 +209,12 @@ def install_runtime() -> dict[str, str | bool]:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Install the portable Look and CPM local runtime")
     parser.add_argument("--print-runtime-root", action="store_true")
+    parser.add_argument("--reuse-dependencies", action="store_true", help="Update CPM and Look runtime using the existing Python environment without running pip")
     args = parser.parse_args()
     if args.print_runtime_root:
         print(runtime_root())
         return 0
-    install_runtime()
+    install_runtime(reuse_dependencies=args.reuse_dependencies)
     return 0
 
 

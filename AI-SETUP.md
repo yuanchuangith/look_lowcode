@@ -42,6 +42,9 @@ python .\scripts\install_codex_plugin.py
 已有运行环境、只更新插件时使用 `python scripts/install_codex_plugin.py --skip-runtime`。
 该模式复用现有依赖，不更新 Python 环境、CPM 命令或平台连接；安装器保留旧插件包备份。
 
+已有 Python 依赖、需要同时更新 CPM 时，使用 `python scripts/install_codex_plugin.py --reuse-dependencies`。
+安装器先验证现有依赖，再更新 CPM 和插件；不会创建虚拟环境或执行 pip 安装。缺少环境或依赖时会明确报错。
+
 macOS/Linux：
 
 ```bash
