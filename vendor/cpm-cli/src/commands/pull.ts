@@ -104,8 +104,10 @@ function pullErrorOf(error) {
         return new PullError(error.code, error.message, error.details);
     if (error instanceof CredentialsMissingError)
         return new PullError('AUTH_REQUIRED', '未提供平台凭据，且本地 token 不存在。');
-    if (error instanceof ServiceUnavailableError && (error.status === 401 || error.status === 403))
-        return new PullError('AUTH_EXPIRED', '平台 token 无效或已过期。');
+    if (error instanceof ServiceUnavailableError && error.status === 401)
+        return new PullError('AUTH_EXPIRED', '平台 token 无效或已过期。', { http_status: 401 });
+    if (error instanceof ServiceUnavailableError && error.status === 403)
+        return new PullError('PLATFORM_ACCESS_DENIED', '平台拒绝访问（HTTP 403）。请核对客户端请求来源及平台访问策略；不能据此认定 token 已过期。', { http_status: 403 });
     if (['DRAFT_VERSION_REQUIRED', 'DRAFT_VERSION_UNAVAILABLE', 'DRAFT_BINDING_MISMATCH'].includes(error?.code))
         return new PullError(error.code, error.message);
     return new PullError('PULL_FAILED', String(error?.message ?? error));

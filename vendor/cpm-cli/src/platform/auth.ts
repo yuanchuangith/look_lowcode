@@ -2,6 +2,7 @@
 // 移植自 D:\code\test\test\__helpers__\auth.ts；编码规则经 2026-08-25 实测确认：
 // account = "o" + base64(明文账号)、password = "b" + base64(明文密码)，与 auth.ts 样本逐字节一致。
 import axios from 'axios';
+import { platformRequestHeaders } from './http-client.js';
 export function encodeAccount(plain) {
     return `o${Buffer.from(plain, 'utf8').toString('base64')}`;
 }
@@ -13,10 +14,12 @@ export function encodePassword(plain) {
  * 错误消息不含账号密码（凭据永不进日志与错误输出）。
  */
 export async function login(url, creds) {
+    const endpoint = `${url}/api/auth/login`;
     const body = `account=${encodeURIComponent(encodeAccount(creds.account))}`
         + `&password=${encodeURIComponent(encodePassword(creds.password))}`;
-    const resp = await axios.post(`${url}/api/auth/login`, body, {
+    const resp = await axios.post(endpoint, body, {
         headers: {
+            ...platformRequestHeaders(endpoint),
             'content-type': 'application/x-www-form-urlencoded; charset=UTF-8',
             'x-requested-with': 'XMLHttpRequest',
         },

@@ -2,7 +2,7 @@
 // 移植自 D:\code\test\src\tools\action-design-tools\api-client.ts（实证结论保留在注释中）。
 import axios from 'axios';
 import { detectPlatformError, isPermanentPlatformError } from './error-shape.js';
-/** 服务不可用：5xx/401/403/无响应。调用方对 GET 可重试，认证失败（status 401/403）应指引重新 login。 */
+/** 服务不可用：5xx/401/403/无响应。401 可续登，403 保留为访问被拒绝。 */
 export class ServiceUnavailableError extends Error {
     unavailable = true;
     status;
@@ -31,9 +31,13 @@ export function resolveApiPath(path, apiPrefix) {
 function buildUrl(ctx, apiPrefix, path) {
     return `${ctx.baseUrl}${resolveApiPath(path, apiPrefix)}`;
 }
-function buildHeaders(ctx) {
+export function platformRequestHeaders(url) {
+    const origin = new URL(url).origin;
+    return { 'User-Agent': 'GXP-Lowcode-Client/1.0', Referer: `${origin}/`, Origin: origin };
+}
+function buildHeaders(ctx, url) {
     // appid/siteoutid 小写是平台网关的约定头名（api-client.ts 实证）
-    const h = { Cookie: ctx.cookie };
+    const h = { ...platformRequestHeaders(url), Cookie: ctx.cookie };
     if (ctx.appId)
         h['appid'] = ctx.appId;
     if (ctx.siteOutId)
@@ -56,6 +60,13 @@ function sleep(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
 }
 const GET_RETRIES = 2;
+function assertAuthentication(data) {
+    const status = data?.statusCode;
+    if (status === 401)
+        throw new ServiceUnavailableError('平台登录已失效，请重新登录后读取。', status);
+    if (status === 403)
+        throw new ServiceUnavailableError('平台拒绝访问（HTTP 403）；不能据此认定 token 已过期。', status);
+}
 /** GET：幂等请求，对 ServiceUnavailableError 指数退避（1000*2^n ms）重试 2 次 */
 export async function platformGet(ctx, apiPrefix, path, params = undefined) {
     const url = buildUrl(ctx, apiPrefix, path);
@@ -63,15 +74,13 @@ export async function platformGet(ctx, apiPrefix, path, params = undefined) {
     for (let attempt = 0;; attempt++) {
         try {
             const resp = await axios.get(url, {
-                params, timeout: ctx.getTimeoutMs ?? 30000, headers: buildHeaders(ctx), maxRedirects: 0,
+                params, timeout: ctx.getTimeoutMs ?? 30000, headers: buildHeaders(ctx, url), maxRedirects: 0,
                 ...(ctx.getMaxBytes ? { maxContentLength: ctx.getMaxBytes } : {}),
                 validateStatus: status => status >= 200 && status < 300,
             });
             // GXP can also use a DataResult envelope with HTTP 200. Do not
             // misreport an expired session as a missing development version.
-            const applicationStatus = resp.data?.statusCode;
-            if (applicationStatus === 401 || applicationStatus === 403)
-                throw new ServiceUnavailableError('平台登录已失效，请重新登录后读取。', applicationStatus);
+            assertAuthentication(resp.data);
             return resp.data;
         }
         catch (error) {
@@ -101,14 +110,17 @@ export async function platformGet(ctx, apiPrefix, path, params = undefined) {
 /** POST：不重试（非幂等），错误分类与 GET 一致 */
 export async function platformPost(ctx, apiPrefix, path, body, contentType = undefined) {
     const url = buildUrl(ctx, apiPrefix, path);
-    const headers = { ...buildHeaders(ctx) };
+    const headers = { ...buildHeaders(ctx, url) };
     if (contentType)
         headers['content-type'] = contentType;
     try {
         const resp = await axios.post(url, body, { timeout: 30000, headers });
+        assertAuthentication(resp.data);
         return resp.data;
     }
     catch (error) {
+        if (error instanceof ServiceUnavailableError)
+            throw error;
         if (isServiceUnavailable(error))
             throw toUnavailableError(url, 'POST', error);
         const status = error?.response?.status;

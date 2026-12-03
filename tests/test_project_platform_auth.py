@@ -50,6 +50,10 @@ class ProjectPlatformAuthTests(unittest.TestCase):
         self.assertEqual({"ok": True, "authenticated": True}, result)
         request = opener.open.call_args.args[0]
         self.assertEqual("http://fixture.invalid/gxp2/api/auth/login", request.full_url)
+        headers = {key.lower(): value for key, value in request.header_items()}
+        self.assertEqual("GXP-Lowcode-Client/1.0", headers["user-agent"])
+        self.assertEqual("http://fixture.invalid/", headers["referer"])
+        self.assertEqual("http://fixture.invalid", headers["origin"])
         values = parse_qs(request.data.decode("ascii"))
         self.assertEqual("o" + base64.b64encode(b"fixture-user").decode(), values["account"][0])
         self.assertEqual("b" + base64.b64encode(b"synthetic-password").decode(), values["password"][0])
@@ -60,7 +64,8 @@ class ProjectPlatformAuthTests(unittest.TestCase):
         opener.open.side_effect = HTTPError("http://fixture.invalid", 404, "private-exception-text", {}, None)
         error = self.failure(opener, "PROJECT_PLATFORM_ENDPOINT_NOT_FOUND")
         self.assertIn("API 前缀", str(error))
-        self.assertEqual({"http_status": 404}, error.details)
+        self.assertEqual({"http_status": 404, "request_phase": "platform_login",
+                          "login_url": "http://fixture.invalid/gxp2/api/auth/login"}, error.details)
         self.store.assert_not_called()
 
     def test_explicit_login_link_overrides_automatic_endpoint_and_separates_session(self):
@@ -76,6 +81,14 @@ class ProjectPlatformAuthTests(unittest.TestCase):
         self.profile["platform_binding"]["login_url"] = ""
         self.assertEqual("http://fixture.invalid/gxp2/api/auth/login", auth.login_url(self.profile))
         self.assertEqual(original_key, auth.credential_key(self.profile))
+
+    def test_explicit_endpoint_uses_its_own_origin_and_port_for_request_context(self):
+        self.profile["platform_binding"]["login_url"] = "https://auth.fixture.invalid:8443/custom/auth"
+        opener = self.opener()
+        auth.login_platform(self.profile, "synthetic-password", opener=opener)
+        headers = {key.lower(): value for key, value in opener.open.call_args.args[0].header_items()}
+        self.assertEqual("https://auth.fixture.invalid:8443/", headers["referer"])
+        self.assertEqual("https://auth.fixture.invalid:8443", headers["origin"])
 
     def test_invalid_login_links_never_send_credentials(self):
         for url in ("file:///fixture", "http://user:password@fixture.invalid/api/auth/login",
@@ -105,6 +118,22 @@ class ProjectPlatformAuthTests(unittest.TestCase):
         opener.open.side_effect = HTTPError("http://fixture.invalid", 302, "private-exception-text", {}, None)
         self.failure(opener, "PROJECT_PLATFORM_REDIRECT")
         opener.open.assert_called_once()
+
+    def test_forbidden_login_identifies_the_requested_endpoint_without_response_secrets(self):
+        endpoint = "https://fixture.invalid/custom/auth"
+        self.profile["platform_binding"]["login_url"] = endpoint
+        for raises in (True, False):
+            with self.subTest(raises=raises):
+                opener = self.opener(status=403)
+                if raises:
+                    opener.open.side_effect = HTTPError(endpoint, 403, "private-exception-text", {}, None)
+                error = self.failure(opener, "PROJECT_PLATFORM_AUTH_REJECTED")
+                self.assertEqual(endpoint, opener.open.call_args.args[0].full_url)
+                self.assertEqual({"http_status": 403, "request_phase": "platform_login", "login_url": endpoint},
+                                 error.details)
+                self.assertIn(endpoint, str(error))
+                self.assertIn("无法确定原因", str(error))
+                self.store.assert_not_called()
 
     def test_server_error_does_not_blame_password(self):
         error = self.failure(self.opener(status=503), "PROJECT_PLATFORM_HTTP_ERROR")
@@ -155,6 +184,9 @@ class ProjectPlatformAuthTests(unittest.TestCase):
         login.assert_called_once_with(self.profile, "synthetic-local-password")
         self.assertEqual(2, opener.open.call_count)
         self.assertEqual("fresh-cookie", opener.open.call_args.args[0].headers["Cookie"])
+        headers = {key.lower(): value for key, value in opener.open.call_args.args[0].header_items()}
+        self.assertEqual("GXP-Lowcode-Client/1.0", headers["user-agent"])
+        self.assertEqual("http://fixture.invalid/", headers["referer"])
 
     def test_platform_probe_does_not_loop_when_renewed_session_is_rejected(self):
         self.profile["platform_binding"]["credential_target"] = "synthetic-reference"

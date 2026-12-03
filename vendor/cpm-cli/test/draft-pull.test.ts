@@ -43,6 +43,34 @@ function schema(title: string) {
 }
 
 describe('pulling saved, unpublished form changes', () => {
+    it.each([
+        { status: 401, applicationStatus: 401, code: 'AUTH_EXPIRED' },
+        { status: 403, applicationStatus: 403, code: 'PLATFORM_ACCESS_DENIED' },
+        { status: 200, applicationStatus: 403, code: 'PLATFORM_ACCESS_DENIED' },
+    ])('preserves HTTP $status / application $applicationStatus as $code without retrying', async ({ status, applicationStatus, code }) => {
+        vi.spyOn(console, 'log').mockImplementation(() => {});
+        const root = await mkdtemp(join(tmpdir(), 'cpm-auth-failure-'));
+        roots.push(root);
+        let requests = 0;
+        const server = createServer((_req, res) => {
+            requests++;
+            res.statusCode = status;
+            res.setHeader('content-type', 'application/json');
+            res.end(JSON.stringify({ statusCode: applicationStatus, data: null }));
+        });
+        servers.push(server);
+        await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+        const address = server.address();
+        if (!address || typeof address === 'string')
+            throw new Error('Expected local test server');
+        saveConfig(root, { url: `http://127.0.0.1:${address.port}`, apiPrefix: '/gxp2', appId: 'app', siteOutId: 'site' });
+        saveTokenCache(root, { token: 'synthetic-session', obtainedAt: new Date().toISOString() });
+        const result = await runPull({ cwd: root, json: true });
+        expect(result.ok).toBe(false);
+        expect(result.error).toMatchObject({ code, details: { http_status: applicationStatus } });
+        expect(requests).toBe(1);
+    });
+
     it('refreshes draft changes and resolves the current development version for every pull', async () => {
         vi.spyOn(console, 'log').mockImplementation(() => {});
         const root = await mkdtemp(join(tmpdir(), 'cpm-draft-pull-'));

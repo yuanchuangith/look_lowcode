@@ -102,6 +102,22 @@ class CpmRunnerTests(unittest.TestCase):
             self.assertEqual("REFRESH_TIMEOUT", report["error"]["code"])
             self.assertEqual("old", (Path(config.snapshot_dir) / "old-marker.txt").read_text(encoding="utf-8"))
 
+    def test_access_denied_does_not_relogin_or_replace_the_previous_snapshot(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            config = self._fixture(Path(directory))
+            denied = {"ok": False, "error": {"code": "PLATFORM_ACCESS_DENIED",
+                      "message": "Platform denied access (HTTP 403)", "details": {"http_status": 403}}}
+            with patch("gxp_core.cpm_runner.get_cpm_password", return_value="synthetic-password"), \
+                 patch.object(CpmRefreshManager, "_run", side_effect=lambda args, env, timeout: completed(args, denied, 1)) as run, \
+                 patch.object(CpmRefreshManager, "_login", side_effect=AssertionError("403 must not trigger reauthentication")):
+                result = CpmRefreshManager(config).refresh(force=True)
+            self.assertFalse(result["ok"])
+            self.assertEqual(1, run.call_count)
+            self.assertIn("PLATFORM_ACCESS_DENIED", result["error"]["message"])
+            self.assertNotIn("AUTH_EXPIRED", result["error"]["message"])
+            self.assertNotIn("synthetic-password", json.dumps(result))
+            self.assertEqual("old", (Path(config.snapshot_dir) / "old-marker.txt").read_text(encoding="utf-8"))
+
     def test_snapshot_commit_removes_previous_with_long_nested_paths(self) -> None:
         from gxp_core.cpm_runner import _filesystem_path
         with tempfile.TemporaryDirectory() as directory:
