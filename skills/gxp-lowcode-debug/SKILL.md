@@ -12,7 +12,7 @@ description: Use this skill when the user asks to 排查或复核 GXP 低代码�
 - 本技能及其工具的更改，首先保证结论准确、定位精准：核对同一对象、环境和设计副本，保留相关分支、赋值、调用来源与可复核的证据。证据不足时保留候选或未验证状态，不提前判定根因。
 - 只有在事实含义、必要检查和相关证据可恢复性不变时，才优化摘要、分页、复用和调用次数。预算不足时说明缺口及精确下一步，不能靠删证据或降低验收要求给出确定结论。
 - 导致漏查、误判或定位退化的优化必须修正或回退；更少的耗时、调用或 Token 不能抵消准确性回退。
-- 不以“缩小影响范围”为由新增页面、类型或记录的业务例外；提出条件改动前，按[条件依据核对](references/branch-verification.md#业务条件与修改范围分开核对)确认需求来源及应保留的行为。
+- 业务规则变更先按[条件依据核对](references/branch-verification.md#业务条件与修改范围分开核对)说明“原行为 → 拟改行为 → 受影响的正常场景 → 失败后果”，取得用户明确确认后才编排。当前配置、模型填写的依据或测试通过都不能代替确认。
 
 本次修复及验证依据见[更改说明](references/change-notes.md)。
 
@@ -45,12 +45,20 @@ description: Use this skill when the user asks to 排查或复核 GXP 低代码�
 6. 业务表先 `describe_table`，再 `get_records` 使用索引等值条件、小列集和小 limit。归因到某条记录时传 `record_identity`，用实际业务对象键和必要的版本、机构范围作等值过滤，检查 `record_identity_status` 再引用。流程节点结论核对实际实例的部署定义与节点。完成结论前按 [report-contract.md](references/report-contract.md) 说明位置、依据、修复和验证边界。
 7. 只在命中源码或页面升级门禁时补充对应证据；否则说明“低代码证据已足够，无需查源码”。最终确认后按图谱规则留证；导出编辑交接和启动 Write 都不是排查结束的必选步骤。
 
+## 一次查齐本次范围
+
+- 先沿实际运行读取链确认配置归属和生效来源，再列出用户本次点名的每个目标配置。多个配置层、页面或状态都在范围内时，按“目标 × 有效状态”逐项核对，并在同一轮完成；一个目标查对了，不代表其他目标也已覆盖。
+- `cpm_bizflows_design` 等 ActionDesign 使用 `is_publish` 区分当前运行副本和可编辑草稿。不要把这套规则套到其他配置对象；先根据对应平台对象的保存／发布语义和运行读取证据确认是否存在独立草稿。保存即生效的配置只查实际生效配置，不推测或虚构草稿副本。
+- 对确实存在两份副本的 ActionDesign，按设计 ID 分别检查用户要求的草稿与发布副本；可先用一次 `get_design_versions` 取得两份摘要，再对需要判断的目标分别调用 `inspect_action`。把副本状态作为内部证据，不要求用户分轮补查，也不把一份副本的结果代替另一份。
+- 结论或修改建议前，列明每个目标的当前值、运行读取证据及检查状态。无记录、读取失败、身份不匹配和未检查是不同状态；任一用户要求的目标仍未核实，就说明具体缺口，不把部分结果说成已查全。
+
 ## 按问题读取参考
 
 | 触发条件 | 必读内容 |
 | --- | --- |
 | 下拉、`DataFilter`、无可选值、值被清空、过滤被覆盖 | [component-filter-audit.md](references/component-filter-audit.md)：同时核对过滤写入点与过滤输入变量的赋值、子动作调用；按本次分支和请求来源判断覆盖 |
 | 点击、选择、留空、批量编辑，或修改后仍复现 | [branch-verification.md](references/branch-verification.md)：证明本次交互命中分支和最终写库；无法证明时不给操作性修改方案 |
+| 流程结束后异步执行、最后一个节点异步，或拟新增错误抛出 | [异步执行与错误反馈](references/branch-verification.md#异步执行与错误反馈)：禁止在这两类异步路径新增或迁入“错误抛出”、`ThrowError` 或等价 `throw`；须阻断提交的校验前置到页面仍等待的同步阶段 |
 | 表、字段、备注、索引、约束、跨表关系 | [schema-relations.md](references/schema-relations.md)：开发库 Schema、可信关系、实时验证和本机否决 |
 | 摘要、省略、截断、分页、长参数或异常候选 | [diagnostic-output.md](references/diagnostic-output.md)：预算、完整性、记录与顶层元数据续读；`has_more=false` 不单独证明完整，按需补证 |
 | 缺关键证据、工具故障、刷新失败或自动补查预算 | [diagnostic-fallback.md](references/diagnostic-fallback.md)：固定只读退路、累计3次/30秒预算与停止输出 |

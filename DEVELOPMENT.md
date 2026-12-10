@@ -23,6 +23,7 @@
 ## 修改时必须保持的契约
 
 - 数据库只读，不增加业务写入、草稿保存或发布能力。结构化工具优先，SQL 必须经过现有防护；凭据不进入工具参数、日志或报告。开发环境证据不能证明生产结论。
+- 新增或改变业务规则先以业务语言说明旧行为、新行为、影响场景和失败后果，并取得明确确认；当前配置不自动等于已确认需求。异步结束路径不向外抛错，实际执行单元内留错并隔离失败；配套 Write 的候选差异和人工规则确认契约见技能引用。矩阵当前规则清单与生产补偿取证见[本次修复材料](docs/matrix-postflow-repair-20261205.md)。
 - 同一动作的草稿和发布是两个副本，只有发布驱动运行。保持动作身份、设计 ID、节点 Key、环境和版本绑定；静态、数据型和真实运行证据分别表达。
 - 默认先定位再精读。过滤审计和异常输出默认 `response_detail="summary"`、16 KiB，完整模式也受预算约束；分页游标绑定查询条件和证据版本。摘要、截断、零命中或预算中断不能证明完整或不存在。细节见 [诊断输出契约](skills/gxp-lowcode-debug/references/diagnostic-output.md)。
 - 过滤审计的 `writers/writer_count` 始终表示 DataFilter。摘要将过滤输入赋值集中为 `input_assignment_catalog`，各 writer 用 `input_assignment_refs` 引用；完整记录保留 `input_assignment_candidates`。同一动作设计的全局变量跨组共享，局部变量保留分组作用域，属性写入与整变量替换分开。静态候选和分组排列不证明运行顺序；相关完整性及未解析范围见 `input_assignment_coverage` 和 [过滤审计](skills/gxp-lowcode-debug/references/component-filter-audit.md)。
@@ -91,6 +92,8 @@ python scripts/run_tests.py -p test_skill_contract.py -v
 安装/更新/迁移先完整阅读 [AI-SETUP.md](AI-SETUP.md)，并遵循 [AGENTS.md](AGENTS.md)。Codex 使用 `scripts/install_codex_plugin.py`，Claude 使用 `scripts/install_claude.py`；不要手工重建 Look marketplace 或复制插件目录。安装后按指南验证并重新加载客户端会话，普通源码修改不自动触发这些操作。
 
 2026-12-03 按用户要求重新安装，官方安装器以 `--skip-runtime` 复用现有依赖，将 Codex 更新为 `0.5.11+codex.local-20261203-002748`。从新缓存的实际 Node 启动入口完成 initialize、ping 和 45 个工具注册核对，确认新增 `match_cursor` 与集中赋值候选说明；从安装版模块验证超长事实恢复、过滤候选去重和闭合块子动作展开三条关键路径，全部通过。已有对话需新建线程后加载该版本。
+
+2026-12-05 按用户重新安装要求，官方安装器以 `--skip-runtime` 更新到 `0.5.11+codex.local-20261205-055015`。新缓存包含业务规则变更先确认、异步结束不外抛及单元内隔离失败的技能指引；实际 Node 启动入口通过 initialize、ping 和 45 个工具注册检查。`codex plugin list` 显示已启用，CPM CLI 和配置版本均为 `0.3.3`。CPM 快照状态为过期且记录一次既有拉取失败；本次安装没有刷新业务快照。新建 Codex 线程后加载新版。
 
 插件版本以 [.codex-plugin/plugin.json](.codex-plugin/plugin.json) 为准；源码索引版本、图数据格式和 CPM CLI 版本各自独立。修改公共契约时核对版本影响，不因只改文档自动提升运行版本。
 

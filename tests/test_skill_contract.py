@@ -51,6 +51,16 @@ class SkillContractTests(unittest.TestCase):
         self.assertIn("会话锚点", skill)
         self.assertIn("include_generated_csharp=false", skill)
 
+    def test_config_scope_is_checked_in_one_pass_without_assuming_draft_semantics(self) -> None:
+        skill = (SKILL_ROOT / "SKILL.md").read_text(encoding="utf-8")
+        platform_map = (SKILL_ROOT / "references" / "platform-map.md").read_text(encoding="utf-8")
+        manual = (PLUGIN_ROOT / "GXP低代码只读排查使用手册.md").read_text(encoding="utf-8")
+        self.assertIn("一次查齐本次范围", skill)
+        self.assertIn("不要把这套规则套到其他配置对象", skill)
+        self.assertIn("保存本身会更新运行配置", platform_map)
+        self.assertIn("在同一轮分别核对目标内容", manual)
+        self.assertNotIn("草稿和发布版本永远是一致的", manual)
+
     def test_component_filter_reference_is_driven_by_current_user_rule(self) -> None:
         reference = (
             SKILL_ROOT / "references" / "component-filter-audit.md"

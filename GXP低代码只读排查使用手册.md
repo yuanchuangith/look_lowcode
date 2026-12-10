@@ -251,7 +251,7 @@ include_generated_csharp=false
 ```text
 [$gxp-lowcode-readonly:gxp-lowcode-debug]
 动作：<code 或 RefId>
-我已经保存草稿。草稿和发布版本永远是一致的，只需要读取其中一份就可以了，查目标分组、节点的完整参数；不要发布。
+我已经保存草稿。请先确认这个平台对象的保存是否会立即影响运行，再检查当前运行实际读取的配置和目标节点。如果 ActionDesign 存在独立草稿与发布副本，请在同一轮分别核对目标内容并报告差异；不要发布。
 ```
 
 ### 发布后复核

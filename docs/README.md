@@ -23,6 +23,8 @@
 
 ## 已交付实施与测量
 
+[矩阵异步收尾修复材料](matrix-postflow-repair-20261205.md)列出当前开发副本的 19 处异常、待核实规则及业务编辑继续条件，并提供一批[生产只读取证 SQL](production-matrix-recovery-readonly.sql)。业务草稿保存和生产补偿状态以该材料为准。
+
 [新试卷下拉输入被子动作覆盖的漏查复核](dropdown-input-overwrite-investigation-20261202.md)记录原会话的具体误判、异步栈裁剪、过滤输入赋值审计缺口及对应修复。
 
 2026-10-28 的 CPM 搜索查全状态、异常入口分页统一、工具输入约束及逐文件解析复用见[修复记录](speed-accuracy-repairs-20261028.md)。源码验证与客户端安装状态分别说明。
