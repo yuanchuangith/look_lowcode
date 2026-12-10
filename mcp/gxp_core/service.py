@@ -1075,9 +1075,11 @@ class GxpReadonlyService:
                 status = "multiple_matches"
             else:
                 status = "single_match_for_key" if key_only else "single_match_with_additional_filters"
-        proof = {"status": status, "matched_at_least": row_count + int(bool(truncated)) if isinstance(row_count, int) else None}
+        proof = {"status": status, "filter_scope": "no_declared_key",
+                 "matched_at_least": row_count + int(bool(truncated)) if isinstance(row_count, int) else None}
         if record_identity:
-            proof.update(entity_type=record_identity["entity_type"], key_fields=key_fields)
+            proof.update(entity_type=record_identity["entity_type"], key_fields=key_fields,
+                         filter_scope="key_only" if key_only else "key_with_additional_filters")
         return {**result, "evidence_binding": binding, "record_identity_status": proof}
 
     def evaluate_node_predicate(

@@ -4,7 +4,9 @@ All changes are read-only. The current registration split is 38 local stdio tool
 
 ## Conversation routing
 
-`diagnose_codex_input(text, at_time?, context?)` accepts the current thread's goal, anchors, rules, exclusions, field_meanings, chosen_approach, findings and corrections. Maximum context size is 32 KiB, maximum eight anchors. Nothing is persisted. Returned context is explicitly user-supplied, not database evidence. Explicit current action identity wins over old anchors; recheck requests return compare_designs/inspect_action with current-design guidance. JSON CLI input accepts `context` too.
+`diagnose_codex_input(text, at_time?, context?)` accepts the current thread's goal, anchors, rules, exclusions, field_meanings, chosen_approach, findings and corrections. Maximum context size is 32 KiB, maximum eight anchors. Nothing is persisted. When a new target is identified by an exact catalog name or identifier, existing active anchors are rebound to that action. An unresolved explicit target clears superseded anchors rather than returning to the previous action on the next follow-up. Recheck requests return compare_designs/inspect_action with current-design guidance. Neither user-supplied context nor a matched action identity proves that its branch ran. JSON CLI input accepts `context` too.
+
+For business records, `get_records` returns `record_identity_status.filter_scope`: `no_declared_key`, `key_only` or `key_with_additional_filters`. A zero-row result rules out records satisfying those filters. To establish absence for a business key, verify the database, table and key-field mapping and query that key alone.
 
 ## Canvas reads and field references
 

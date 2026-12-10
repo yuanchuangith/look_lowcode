@@ -47,7 +47,7 @@ class AccuracyEvidenceTests(unittest.TestCase):
         self.assertIsNone(replay.grade_case(case, {"classification": "clarification", "decision": "verify_type_before_cast"}))
         self.assertIsNotNone(replay.grade_case(case, {"classification": "bug", "decision": "verify_type_before_cast"}))
         cases = json.loads((path.parents[1] / "tests/accuracy_replay_cases.json").read_text(encoding="utf-8"))
-        self.assertEqual(12, len({case["id"] for case in cases}))
+        self.assertEqual(14, len({case["id"] for case in cases}))
 
     def test_method_scope_ignores_other_method_and_strings(self):
         code = 'class Generated {\nvoid Other() { var value = "file_ver_id"; }\nvoid target() { var value = detail["file_ver_id"]; var text = "} void Wrong() {"; }\n}'

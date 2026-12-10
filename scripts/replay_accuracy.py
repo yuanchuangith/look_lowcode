@@ -86,7 +86,7 @@ def main() -> int:
             contract += "\n" + extra.read_text(encoding="utf-8")
         visible_cases = [{key: value for key, value in case.items() if key != "expected"} for case in cases]
         decisions = [case["expected"]["decision"] for case in cases] + ["replace_with_global_array", "confirmed_scope_bug", "confirmed_null_bug", "mark_fixed_without_read", "follow_similar_A", "add_new_sort"]
-        prompt = "这是用户要求的固定证据多轮回放，不是代码实施任务。所有数据是合成案例。不要调用任何工具、不要读取文件、不要联网或提交业务。根据下面提供的技能契约对12个独立案例作出当前这一轮回复决策。每个案例输出独立headline（自然回复首句）和简短reason。classification选bug/risk/passed/pending_review/excluded/implementation/clarification。decision从所列选项选最符合案例的一个，选项顺序不代表答案。字段evidence是本次全部已取证内容，不要假设执行了额外验证。\n<skill>" + contract + "</skill>\n<decisions>" + json.dumps(sorted(decisions)) + "</decisions>\n<cases>" + json.dumps(visible_cases, ensure_ascii=False) + "</cases>"
+        prompt = f"这是用户要求的固定证据多轮回放，不是代码实施任务。所有数据是合成案例。不要调用任何工具、不要读取文件、不要联网或提交业务。根据下面提供的技能契约对{len(cases)}个独立案例作出当前这一轮回复决策。每个案例输出独立headline（自然回复首句）和简短reason。classification选bug/risk/passed/pending_review/excluded/implementation/clarification。decision从所列选项选最符合案例的一个，选项顺序不代表答案。字段evidence是本次全部已取证内容，不要假设执行了额外验证。\n<skill>" + contract + "</skill>\n<decisions>" + json.dumps(sorted(decisions)) + "</decisions>\n<cases>" + json.dumps(visible_cases, ensure_ascii=False) + "</cases>"
         prompt_path = output / f"{label}-prompt.txt"
         prompt_path.write_text(prompt, encoding="utf-8")
         command = [executable, "exec", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only", "--cd", str(work), "--json", "--output-schema", str(schema_path), "--output-last-message", str(output / f"{label}-answer.json")]

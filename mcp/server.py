@@ -553,6 +553,8 @@ def diagnose_codex_input(
     using only goal, anchors, rules, exclusions, field_meanings, chosen_approach,
     findings and corrections. Omit context on a first call. For follow-ups, pass
     the previous conversation_context.record, not the whole response or messages.
+    When switching targets, include the new action code or explicit catalog name
+    in text. The returned anchors no longer point to the superseded action.
     Example context: {"anchors": [{"action_code": "ACTION01"}]}.
     Dynamic exceptions use bounded summary/full pages and the same verified cache
     as trace_dynamic_exception. Follow diagnosis.next_cursor/detail_cursor with
@@ -617,7 +619,10 @@ def get_records(
     valid column names; never send an empty ``field``.
     For an exact-entity claim, provide record_identity with the entity type and
     key fields (including a version where relevant). Each field must have one exact eq filter.
-    Check record_identity_status for zero, one, or multiple matching rows.
+    Check record_identity_status for zero, one, or multiple matching rows. Its
+    filter_scope distinguishes no_declared_key, key_only and key_with_additional_filters.
+    Zero rows exclude the specified filters; only a verified key_only lookup establishes
+    absence for that business key in the queried table and environment.
     """
     with request_context():
         return service().get_records(

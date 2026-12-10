@@ -35,6 +35,8 @@ description: Use this skill when the user asks to 排查或复核 GXP 低代码�
 
 “现在可以选择全部”可能是现象也可能是期望，不自行判断极性。复用已确认的动作、RefId、页面、分组、组件及节点，不因用户只纠正规则而重扫无关证据。多轮纠正、排除项、实现选择或“改了再看看”时读取 [conversation-contract.md](references/conversation-contract.md)，向 `diagnose_codex_input` 传当前会话 `context`；不持久化会话、不硬编码业务字段和不变量。
 
+用户换截图或点名动作，先对照新材料里的动作名称、编号或页面绑定。仍是原动作就复用已核实的证据；确属另一动作则按新目标回答，不沿用旧动作的发布结论、草稿或待审批计划。用户只追问列表为什么这么显示，已有读取来源和记录证据即可直接解释，不必继续调整前一份候选。
+
 ## 精确排查流程
 
 1. 锁定现象后，已有 RefId 时直接按第 3 步核对当前副本；只有明确动作编号时先 `resolve_action` 一次取得 RefId，或按已知副本用 `inspect_action` 直接定位。缺少动作锚点时再检索本地关系图历史线索。页面全貌、菜单、组件绑定、模型、审批流程或接口问题，按 [cpm-snapshot-routing.md](references/cpm-snapshot-routing.md) 查 CPM 快照：已知页面用 `inspect_page_snapshot`，知识只按需用 `get_cpm_knowledge` 读取一个合法主题。快照只能形成候选，不能覆盖当前发布副本。
@@ -42,12 +44,13 @@ description: Use this skill when the user asks to 排查或复核 GXP 低代码�
 3. 用 `get_design_versions` 读取当前草稿与发布；只有历史异常才 `include_history=true`。手动发布后，如果 Write 保存结果提供 `publication_targets[].expected_saved`，原样传入 `expected_saved` 核对刚保存的内容是否仍在当前发布副本，再区分真实运行验证。动作身份、画布坐标、版本与异常时点规则见 [platform-map.md](references/platform-map.md)。
 4. `inspect_action` 第一阶段保持 `include_params=false`、`include_generated_csharp=false`，只读定位和 `facts`；已知字段用 `focus_fields`，区分定义、读取、条件、循环和传参，零命中不证明未使用。定位当前副本后优先复用 `next_read` 中带设计 ID 与数据指纹的 `targets` 批读，按需要精简节点或 `value_paths`。续读只补影响结论的缺口。历史设计及旧版单值查询继续使用原选择器。只有精确异常 C# 行或节点事实不足时才显式读生成代码，`terms` 不构成授权。
 5. 按下表读取命中的参考；沿 `CallPublicAction`、`CallAction` 追到数据库读写、显式返回或首个异常点。需字段传递链时可 `inspect_control_flow(follow_calls=true)`（默认深度 2、最多 8 动作），保留 `call_flow.unresolved`、绑定和版本边界，静态边不等于实际执行或外键。
-6. 业务表先 `describe_table`，再 `get_records` 使用索引等值条件、小列集和小 limit。归因到某条记录时传 `record_identity`，用实际业务对象键和必要的版本、机构范围作等值过滤，检查 `record_identity_status` 再引用。流程节点结论核对实际实例的部署定义与节点。完成结论前按 [report-contract.md](references/report-contract.md) 说明位置、依据、修复和验证边界。
+6. 业务表先 `describe_table`，再 `get_records` 使用索引等值条件、小列集和小 limit。归因到某条记录时传 `record_identity`，用实际业务对象键和必要的版本、机构范围作等值过滤，并核对 `record_identity_status`。页面展示值可能由编号和版本拼成；先核对已知绑定，不把展示字符串直接当库字段。零行按[筛选范围](references/report-contract.md#查询零行能说明什么)解读。流程节点结论核对实际实例的部署定义与节点。按[报告约定](references/report-contract.md)说明位置、依据、修复和验证边界。
 7. 只在命中源码或页面升级门禁时补充对应证据；否则说明“低代码证据已足够，无需查源码”。最终确认后按图谱规则留证；导出编辑交接和启动 Write 都不是排查结束的必选步骤。
 
 ## 一次查齐本次范围
 
 - 先沿实际运行读取链确认配置归属和生效来源，再列出用户本次点名的每个目标配置。多个配置层、页面或状态都在范围内时，按“目标 × 有效状态”逐项核对，并在同一轮完成；一个目标查对了，不代表其他目标也已覆盖。
+- 拟改关联键时，只追会改变方案的依赖。例如列表按组号显示、同步也按组号找成员，就要同时保住历史显示和有效组的同步。字段写入点清单不包含全部读取方，也不能证明本次命中；另一个入口出现同名字段，不自动纳入修改。
 - `cpm_bizflows_design` 等 ActionDesign 使用 `is_publish` 区分当前运行副本和可编辑草稿。不要把这套规则套到其他配置对象；先根据对应平台对象的保存／发布语义和运行读取证据确认是否存在独立草稿。保存即生效的配置只查实际生效配置，不推测或虚构草稿副本。
 - 对确实存在两份副本的 ActionDesign，按设计 ID 分别检查用户要求的草稿与发布副本；可先用一次 `get_design_versions` 取得两份摘要，再对需要判断的目标分别调用 `inspect_action`。把副本状态作为内部证据，不要求用户分轮补查，也不把一份副本的结果代替另一份。
 - 结论或修改建议前，列明每个目标的当前值、运行读取证据及检查状态。无记录、读取失败、身份不匹配和未检查是不同状态；任一用户要求的目标仍未核实，就说明具体缺口，不把部分结果说成已查全。
@@ -64,7 +67,8 @@ description: Use this skill when the user asks to 排查或复核 GXP 低代码�
 | 缺关键证据、工具故障、刷新失败或自动补查预算 | [diagnostic-fallback.md](references/diagnostic-fallback.md)：固定只读退路、累计3次/30秒预算与停止输出 |
 | 保存、发布复核或动态异常 | [platform-map.md](references/platform-map.md) 的复核顺序与 [report-contract.md](references/report-contract.md) 的输出格式 |
 | 已命中组件、API、Controller、Service、后端栈等 `source_hints` 且低代码不足 | [source-code-evidence.md](references/source-code-evidence.md)：按锚点选择前端／后端、本地有界索引与证据新鲜度；不扩大仓库搜索 |
-| 业务字段被覆盖、需要找齐其他写入入口 | 用 `audit_action_writers` 按精确表和字段查发布写入点，已知动作或页面可直接限定范围。核对 `coverage`、当前设计哈希和父条件，再复用返回的批读参数。索引覆盖截至最近项目刷新，动态代码和缺失范围保留待核验。 |
+| 少生成、条数对上但怀疑有漏项 | 从已确认规则和独立来源列应有项，用业务键与实际结果对照。若生成器只读申请明细，“7 条申请 → 7 条结果”只证明这 7 条对上，不能排除另有独立要求。缺少独立依据时报告已覆盖范围，不据此建议扩大申请入口。 |
+| 改后仍显示旧值、业务字段疑似被覆盖 | 沿本次实际路径按执行顺序追同一记录、同一字段的最后一次有效写入，再核对显示读取来源。第一次写对不能排除后续回写；同一动作也可能覆盖自己。已有节点足够就直接判断；缺写入点时再用 `audit_action_writers` 限定表、字段和动作，核对 `coverage`、当前设计哈希及父条件。索引截至最近项目刷新；静态命中不证明本次执行。 |
 | 静态证据无法解释运行症状，或只在具体页面交互发生 | [runtime-browser-evidence.md](references/runtime-browser-evidence.md)：用户开启页签、六位码授权精确 Origin 后只读取证；不启动新浏览器或使用 9222 |
 | 纯 UI 样式、渲染或组件交互实现问题 | 转交可用的 `gxp-component-debug`，不以低代码修复代替组件实现排查 |
 | 需保留诊断或编辑端读取已有材料 | [edit-handoff.md](references/edit-handoff.md)：可选本机记录、来源校验和按需补证；无 `handoff_ref` 也能正常排查或独立核对编辑 |

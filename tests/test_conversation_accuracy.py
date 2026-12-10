@@ -55,9 +55,40 @@ class ConversationAccuracyTests(unittest.TestCase):
     def test_field_correction_reuses_anchor_and_multiple_anchors_stay_ambiguous(self):
         engine = DiagnosticEngine(Repository(), CanvasInspector())
         context = {"anchors": [{"action_code": "ACTION01"}]}
-        self.assertTrue(engine.diagnose_codex_input("member_id 要用", context=context)["context_anchor_reused"])
+        for text in ("member_id 要用", "这个动作为什么还这样"):
+            result = engine.diagnose_codex_input(text, context=context)
+            self.assertTrue(result["context_anchor_reused"])
+            self.assertEqual(context, result["conversation_context"]["record"])
         context["anchors"].append({"action_code": "ACTION02"})
         self.assertTrue(engine.diagnose_codex_input("再看看", context=context)["requires_action_selection"])
+
+    def test_named_target_change_does_not_resume_old_action_on_followup(self):
+        class Catalog(Repository):
+            def search_actions(self, query, **kwargs):
+                if query == "周期培训来源关联维护":
+                    return [{"action_name": query, "ref_id": "current", "action_code": "ACTION02"}]
+                return []
+
+        engine = DiagnosticEngine(Catalog(), CanvasInspector())
+        old = {"anchors": [{"action_code": "ACTION01", "node_key": "old-node", "design_id": "old-version"}],
+               "exclusions": ["不改历史记录"]}
+        switch = engine.diagnose_codex_input("改查公共动作：周期培训来源关联维护", context=old)
+        record = switch["conversation_context"]["record"]
+        self.assertEqual([{"ref_id": "current", "action_code": "ACTION02"}], record["anchors"])
+        self.assertEqual(old["exclusions"], record["exclusions"])
+        self.assertEqual("old-node", old["anchors"][0]["node_key"])
+        again = engine.diagnose_codex_input("改了再看看", context=record)
+        self.assertTrue(again["context_anchor_reused"])
+        self.assertEqual("current", again["recheck_target"]["ref_id"])
+
+        missing = engine.diagnose_codex_input("改查公共动作：另一项维护", context=old)
+        again = engine.diagnose_codex_input("再看看", context=missing["conversation_context"]["record"])
+        self.assertFalse(again["context_anchor_reused"])
+        self.assertNotIn("next_read", again)
+
+        same = {"anchors": [{"ref_id": "current", "node_key": "same-node"}]}
+        confirmed = engine.diagnose_codex_input("公共动作：周期培训来源关联维护", context=same)
+        self.assertEqual(same, confirmed["conversation_context"]["record"])
 
     def test_context_validation(self):
         for value in ([], {"password": "x"}, {"anchors": [{}] * 9}, {"goal": "x" * 40000}, {"anchors": [{"ref_id": 5}]}):

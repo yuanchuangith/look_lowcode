@@ -92,3 +92,19 @@ class EvidenceBindingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "version requires one non-empty equality filter"):
             self.service.get_records("qualification", filters=filters[:1], record_identity=record_identity)
         self.repository.get_records.assert_not_called()
+
+    def test_zero_rows_distinguish_key_absence_from_filter_miss(self):
+        self.repository.get_records.return_value = {"row_count": 0, "rows": [], "truncated": False}
+        identity = {"entity_type": "document_version", "key_fields": ["code", "version"]}
+        key = [{"field": "code", "value": "DOC-162"}, {"field": "version", "value": "1.0"}]
+        for filters, declared, scope, status in [
+            ([{"field": "title", "operator": "like", "value": "%DOC-162/01%"}], None, "no_declared_key", "record_key_not_declared"),
+            (key, identity, "key_only", "no_match"),
+            (key + [{"field": "state", "value": "active"}], identity, "key_with_additional_filters", "no_match"),
+        ]:
+            with self.subTest(scope=scope):
+                result = self.service.get_records("document_versions", filters=filters, record_identity=declared)
+                self.assertEqual(scope, result["record_identity_status"]["filter_scope"])
+                self.assertEqual(status, result["record_identity_status"]["status"])
+                self.assertEqual(0, result["record_identity_status"]["matched_at_least"])
+        self.assertEqual(3, self.repository.get_records.call_count)

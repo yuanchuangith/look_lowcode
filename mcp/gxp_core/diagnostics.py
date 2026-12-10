@@ -724,6 +724,24 @@ class DiagnosticEngine:
         if result["action_resolution_status"] == "unique" and actions[0].get("ref_id"):
             result["next_read"] = {"tool": "get_design_versions", "arguments": {"ref_id": actions[0]["ref_id"]}}
         if context_state is not None:
+            record = context_state["record"]
+            explicit_target = tokens or name_matches or (name_queries and ACTION_NAME_PREFIX.search(query_text)) or page_queries
+            if record.get("anchors") and not reused_context and explicit_target:
+                # The record is passed back on the next follow-up. Keep an old node/design
+                # only for the same action; never carry it across an explicit target change.
+                old_anchors = record["anchors"]
+                record["anchors"] = []
+                if result["action_resolution_status"] == "unique":
+                    action = actions[0]
+                    identities = {str(action[key]).casefold() for key in ("ref_id", "action_code", "action_name") if action.get(key)}
+                    if any(value.casefold() in identities for value in tokens + name_queries):
+                        identity = {key: action[key] for key in ("ref_id", "action_code") if action.get(key)}
+                        for anchor in old_anchors:
+                            key = "ref_id" if anchor.get("ref_id") else "action_code"
+                            if key in identity and anchor.get(key) == identity[key]:
+                                record["anchors"].append(anchor)
+                        if not record["anchors"]:
+                            record["anchors"] = [identity]
             result["conversation_context"] = context_state
             result["context_anchor_reused"] = reused_context
             if len(actions) == 1 and context_state["refresh_required"]:
