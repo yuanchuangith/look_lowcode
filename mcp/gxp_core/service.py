@@ -25,6 +25,7 @@ from .publication_evidence import verify_publication
 from .evidence_binding import (DESIGN_KEYS, PAGE_KEYS, RECORD_KEYS, SCOPE_KEYS, declared_record_key,
                                mismatch, page_binding, project_binding, record_scope, text_values)
 from gxp_project_context import get_context
+from gxp_project_context.action_steps import EXCLUDED
 
 
 class GxpReadonlyService:
@@ -541,7 +542,7 @@ class GxpReadonlyService:
         data_json = design["data_json"]
         if isinstance(data_json, str):
             data_json = json.loads(data_json)
-        nodes = self.inspector.inspect(
+        nodes = self.inspector.match_nodes(
             data_json,
             group=group,
             terms=terms,
@@ -553,7 +554,7 @@ class GxpReadonlyService:
         published = design.get("version") == "published"
         current_runtime_copy = published and not bool(design.get("is_deleted"))
         field_evidence = self.inspector.focus_fields(nodes, focus_fields or [])
-        _, group_resolution = select_groups(data_json.get("actionData", []), group)
+        selected_groups, group_resolution = select_groups(data_json.get("actionData", []), group)
         reported_nodes = nodes
         if focus_fields and not terms and not node_key:
             focused_locations = {
@@ -576,7 +577,11 @@ class GxpReadonlyService:
             ]
         matched_node_count = len(reported_nodes)
         too_broad_for_params = bool(include_params and matched_node_count > 10)
-        if too_broad_for_params:
+        if too_broad_for_params and not focus_fields:
+            reported_nodes = nodes.project(lambda node: {
+                key: value for key, value in node.items() if key != "paramsValue"
+            })
+        elif too_broad_for_params:
             for node in reported_nodes:
                 node.pop("paramsValue", None)
 
@@ -622,6 +627,9 @@ class GxpReadonlyService:
             "group_resolution": group_resolution,
             "reference_coverage": {"mode": "structural_and_bounded_lexical", "complex_expressions": "partial", "zero_matches_prove_unused": False},
         }
+        if group and len(selected_groups) == 1:
+            result["group_local_steps"] = sum(n.get("elementKey") not in EXCLUDED
+                                              for n in selected_groups[0].get("data", ()))
         if too_broad_for_params:
             result["params_omitted"] = True
             result["params_next_step"] = (
@@ -695,10 +703,12 @@ class GxpReadonlyService:
                 )
             )
         if not focus_fields:
-            result["nodes"] = [
-                {**node, "facts": {key: value for key, value in node["facts"].items() if key != "references"} | {"reference_count": len(node["facts"].get("references", []))}}
-                for node in result["nodes"]
-            ]
+            def compact_node(node):
+                facts = {key: value for key, value in node["facts"].items() if key != "references"}
+                facts["reference_count"] = len(node["facts"].get("references", []))
+                return {**node, "facts": facts}
+
+            result["nodes"] = reported_nodes.project(compact_node)
         current_query = bool(not at_time and not design.get("is_deleted")
                              and binding.get("artifact_role") in {"published", "draft"})
         if current_query and (too_broad_for_params or (not include_params and (focus_fields or terms or node_key))):
@@ -773,8 +783,16 @@ class GxpReadonlyService:
         binding, blocked = self._bind_design(binding, design, expected_binding, at_time)
         if blocked:
             return blocked
+        # Reuse the closed-block selection when both views have the same
+        # entry; an unscoped summary and the default main entry are distinct.
+        selection = None
+        if follow_calls and (group is not None or scope == "action"):
+            selection = self.inspector.control_flow.resolve_scope(
+                design["data_json"], group=group, node_key=node_key, start=start, end=end, scope=scope,
+            )
         flow = self.inspector.inspect_control_flow(
             design["data_json"],
+            selection=selection,
             group=group,
             node_key=node_key,
             start=start,
@@ -790,7 +808,13 @@ class GxpReadonlyService:
         published = design.get("version") == "published"
         current_runtime_copy = published and not bool(design.get("is_deleted"))
         if follow_calls:
-            flow["call_flow"] = expand_calls(self.repository, self.inspector, design, group=group, node_key=node_key, version=version, at_time=at_time, max_depth=max_call_depth, max_actions=max_actions, max_nodes=max_nodes, max_edges=max_edges, start=start, end=end, scope=scope)
+            flow["step_analysis"] = {}
+            flow["call_flow"] = expand_calls(
+                self.repository, self.inspector, design, group=group, node_key=node_key, version=version,
+                at_time=at_time, max_depth=max_call_depth, max_actions=max_actions, max_nodes=max_nodes,
+                max_edges=max_edges, start=start, end=end, scope=scope, step_analysis=flow["step_analysis"],
+                selection=selection,
+            )
         result = {
             "evidence_binding": binding,
             "action": design.get("metadata"),

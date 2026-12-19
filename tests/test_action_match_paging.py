@@ -4,8 +4,9 @@ from copy import deepcopy
 import hashlib
 import json
 import unittest
+from unittest.mock import patch
 
-from gxp_core.canvas import CanvasInspector
+from gxp_core.canvas import CanvasInspector, node_facts
 from gxp_core.canvas_budget import payload_size
 from gxp_core.service import GxpReadonlyService
 
@@ -53,6 +54,36 @@ def service_with(groups):
 
 
 class ActionMatchPagingTests(unittest.TestCase):
+    def test_page_counts_every_match_but_only_extracts_needed_facts(self):
+        service = service_with([group("main", [assignment(f"n{i}") for i in range(300)])])
+        with patch("gxp_core.canvas.node_facts", wraps=node_facts) as facts:
+            first = service.inspect_action("ACTION", group="main", max_nodes=4, include_params=True)
+            self.assertEqual(4, facts.call_count)
+            self.assertEqual(300, first["matched_node_count"])
+            self.assertTrue(first["params_omitted"])
+            self.assertTrue(all("paramsValue" not in row for row in first["nodes"]))
+            self.assertTrue(all(row["facts"]["reference_count"] for row in first["nodes"]))
+            second = service.inspect_action(**first["next_read"][0]["arguments"])
+            self.assertEqual(["n4", "n5", "n6", "n7"], [row["node_key"] for row in second["nodes"]])
+            self.assertLessEqual(facts.call_count, 12)  # First page hints and the current page.
+        focused = service.inspect_action("ACTION", group="main", focus_fields=["selection_id"], max_nodes=4)
+        self.assertEqual(300, focused["field_match_count"])
+        self.assertIn("references", focused["nodes"][0]["facts"])
+
+    def test_expansion_only_reads_selected_facts_but_validates_whole_group(self):
+        service = service_with([group("main", [assignment(f"n{i}") for i in range(50)])])
+        control = service.inspector.control_flow
+        with patch.object(control, "resolve_scope", wraps=control.resolve_scope) as resolve, \
+             patch("gxp_core.call_flow.node_facts", wraps=node_facts) as facts:
+            result = service.inspect_control_flow("ACTION", group="main", node_key="n40", follow_calls=True)
+            self.assertEqual(1, resolve.call_count)
+            self.assertEqual(1, facts.call_count)
+            self.assertEqual(["n40"], result["call_flow"]["selected_scope"]["groups"][0]["node_keys"])
+            self.assertEqual(50, result["step_analysis"]["entries"][0]["steps"])
+        invalid = service_with([group("main", [assignment("n40"), {"key": "bad", "elementKey": "IfEnd"}])])
+        result = invalid.inspect_control_flow("ACTION", group="main", node_key="n40", follow_calls=True)
+        self.assertEqual("invalid_control_structure", result["call_flow"]["unresolved"][0]["reason"])
+
     def collect(self, service, **request):
         nodes, fragments = [], {}
         first = None

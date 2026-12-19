@@ -548,9 +548,8 @@ LIMIT {safe_limit}
     ) -> dict[str, Any]:
         """Load content for one already-selected design row.
 
-        Version selection is performed from the small metadata query above. The
-        content query is then keyed by the design id so a large action history
-        does not require transferring every design JSON/C# payload.
+        An explicit snapshot already has an ID. Time-based selection first uses
+        metadata, then reads the same narrow payload by ID.
         """
         select_list, aliases = self._design_select(include_content=True, include_csharp=include_csharp)
         ref_column = aliases["ref_id"]
@@ -571,7 +570,7 @@ LIMIT {safe_limit}
         sql = f"SELECT {select_list} FROM `cpm_bizflows_design` WHERE {where} LIMIT 1"
         with self.database.session(timeout_ms=10000) as session:
             rows, _ = session.query(sql, params, max_rows=1)
-        if not rows:
+        if not rows or _text(rows[0].get("design_id")) != selected["design_id"]:
             raise DesignNotFound(
                 f"Design payload not found for ref_Id={ref_id}, design_id={selected.get('design_id')}"
             )
@@ -589,7 +588,14 @@ LIMIT {safe_limit}
     ) -> dict[str, Any]:
         if version not in {"published", "draft"}:
             raise ValueError("version must be published or draft")
-        if not (design_id or at_time or include_deleted):
+        if design_id:
+            # Read the exact (possibly archived) snapshot, not the latest 100
+            # rows. A current-copy binding is validated separately by service.
+            row = self._load_design_content(
+                ref_id, {"design_id": design_id}, include_deleted=include_deleted, include_csharp=include_csharp,
+            )
+            return self._finish_design_load(ref_id, row)
+        if not (at_time or include_deleted):
             select_list, aliases = self._design_select(include_content=True, include_csharp=include_csharp)
             if not aliases.get("design_id"):
                 raise RepositoryError("cpm_bizflows_design.id is required to load one design payload")
@@ -615,9 +621,7 @@ LIMIT {safe_limit}
             include_content=False,
             include_hashes=False,
         )
-        if design_id:
-            versions = [item for item in versions if _text(item.get("design_id")) == design_id]
-        elif at_time:
+        if at_time:
             cutoff = at_time.replace("T", " ")
 
             def effective_time(item: dict[str, Any]) -> str:

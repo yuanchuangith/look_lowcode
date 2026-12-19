@@ -41,8 +41,8 @@ description: Use this skill when the user asks to 排查或复核 GXP 低代码�
 
 1. 锁定现象后，已有 RefId 时直接按第 3 步核对当前副本；只有明确动作编号时先 `resolve_action` 一次取得 RefId，或按已知副本用 `inspect_action` 直接定位。缺少动作锚点时再检索本地关系图历史线索。页面全貌、菜单、组件绑定、模型、审批流程或接口问题，按 [cpm-snapshot-routing.md](references/cpm-snapshot-routing.md) 查 CPM 快照：已知页面用 `inspect_page_snapshot`，知识只按需用 `get_cpm_knowledge` 读取一个合法主题。快照只能形成候选，不能覆盖当前发布副本。
 2. 缺少精确身份或收到动态异常时，将用户原始输入传给 `diagnose_codex_input`。若返回 `action_resolution_status="unique"`、`requires_action_selection=false`，且唯一 `resolved_actions` 已有 code/RefId，复用该身份或 `next_read` 进入当前版本读取。只有业务名称用 `search_actions`；只有页面名称用 `search_pages` → 确认 Route/Id/OutId → `list_page_actions`。多候选按类型、code、RefId、页面和名称消歧。动态异常按分页与证据完整性指引精读。
-3. 用 `get_design_versions` 读取当前草稿与发布；只有历史异常才 `include_history=true`。手动发布后，如果 Write 保存结果提供 `publication_targets[].expected_saved`，原样传入 `expected_saved` 核对刚保存的内容是否仍在当前发布副本，再区分真实运行验证。动作身份、画布坐标、版本与异常时点规则见 [platform-map.md](references/platform-map.md)。
-4. `inspect_action` 第一阶段保持 `include_params=false`、`include_generated_csharp=false`，只读定位和 `facts`；已知字段用 `focus_fields`，区分定义、读取、条件、循环和传参，零命中不证明未使用。定位当前副本后优先复用 `next_read` 中带设计 ID 与数据指纹的 `targets` 批读，按需要精简节点或 `value_paths`。续读只补影响结论的缺口。历史设计及旧版单值查询继续使用原选择器。只有精确异常 C# 行或节点事实不足时才显式读生成代码，`terms` 不构成授权。
+3. 用 `get_design_versions` 读取当前草稿与发布；续查当前副本传入对应的 `expected_binding`，单独给 `design_id` 表示按 ID 读快照，不能据此证明仍是当前副本。只有历史异常才 `include_history=true`。手动发布后，如果 Write 保存结果提供 `publication_targets[].expected_saved`，原样传入 `expected_saved` 核对刚保存的内容是否仍在当前发布副本，再区分真实运行验证。动作身份、画布坐标、版本与异常时点规则见 [platform-map.md](references/platform-map.md)。
+4. 已有分组和节点 Key 时，直接用 `inspect_action(group=..., node_key=...)`，不先翻完整画布。定位阶段保持 `include_params=false`、`include_generated_csharp=false`，先读 `facts`；追字段用 `focus_fields`，区分定义、读取、条件、循环和传参，零命中不证明未使用。当前副本优先复用 `next_read` 中带设计 ID 与数据指纹的 `targets` 批读，按需精简节点或 `value_paths`。续读只补影响结论的缺口。历史设计及旧版单值查询继续使用原选择器。只有精确异常 C# 行或节点事实不足时才显式读生成代码，`terms` 不构成授权。
 5. 按下表读取命中的参考；沿 `CallPublicAction`、`CallAction` 追到数据库读写、显式返回或首个异常点。需字段传递链时可 `inspect_control_flow(follow_calls=true)`（默认深度 2、最多 8 动作），保留 `call_flow.unresolved`、绑定和版本边界，静态边不等于实际执行或外键。
 6. 业务表先 `describe_table`，再 `get_records` 使用索引等值条件、小列集和小 limit。归因到某条记录时传 `record_identity`，用实际业务对象键和必要的版本、机构范围作等值过滤，并核对 `record_identity_status`。页面展示值可能由编号和版本拼成；先核对已知绑定，不把展示字符串直接当库字段。零行按[筛选范围](references/report-contract.md#查询零行能说明什么)解读。流程节点结论核对实际实例的部署定义与节点。按[报告约定](references/report-contract.md)说明位置、依据、修复和验证边界。
 7. 只在命中源码或页面升级门禁时补充对应证据；否则说明“低代码证据已足够，无需查源码”。最终确认后按图谱规则留证；导出编辑交接和启动 Write 都不是排查结束的必选步骤。
@@ -61,6 +61,7 @@ description: Use this skill when the user asks to 排查或复核 GXP 低代码�
 | --- | --- |
 | 下拉、`DataFilter`、无可选值、值被清空、过滤被覆盖 | [component-filter-audit.md](references/component-filter-audit.md)：同时核对过滤写入点与过滤输入变量的赋值、子动作调用；按本次分支和请求来源判断覆盖 |
 | 点击、选择、留空、批量编辑，或修改后仍复现 | [branch-verification.md](references/branch-verification.md)：证明本次交互命中分支和最终写库；无法证明时不给操作性修改方案 |
+| 子窗体没有拦截、分布式锁、调用链可读性 | [事件、保护范围和有效步骤](references/branch-verification.md#事件保护范围和有效步骤)：核对组件绑定、直接返回、锁内退出；按完整入口用 `inspect_control_flow(follow_calls=true)` 看 `step_analysis` |
 | 流程结束后异步执行、最后一个节点异步，或拟新增错误抛出 | [异步执行与错误反馈](references/branch-verification.md#异步执行与错误反馈)：禁止在这两类异步路径新增或迁入“错误抛出”、`ThrowError` 或等价 `throw`；须阻断提交的校验前置到页面仍等待的同步阶段 |
 | 表、字段、备注、索引、约束、跨表关系 | [schema-relations.md](references/schema-relations.md)：开发库 Schema、可信关系、实时验证和本机否决 |
 | 摘要、省略、截断、分页、长参数或异常候选 | [diagnostic-output.md](references/diagnostic-output.md)：预算、完整性、记录与顶层元数据续读；`has_more=false` 不单独证明完整，按需补证 |
@@ -75,7 +76,7 @@ description: Use this skill when the user asks to 排查或复核 GXP 低代码�
 
 ## 嵌套控制流证据门禁
 
-- 两层及以上嵌套，或涉及 `Else`、`ElseIf`、`IfEnd`、循环结束、`Catch`、`Finally` 归属时，必须在当前运行副本调用 `inspect_control_flow`；详细步骤读 [branch-verification.md](references/branch-verification.md)，不得用相邻节点或平铺路径猜配对。
+- 两层及以上嵌套，或涉及 `Else`、`ElseIf`、`IfEnd`、循环结束、`Catch`、`Finally`、`SyncLock` 与 `SyncLockEnd` 归属时，必须在当前运行副本调用 `inspect_control_flow`；详细步骤读 [branch-verification.md](references/branch-verification.md)，不得用相邻节点或平铺路径猜配对。
 - 回答展示简短 `views.tree_text`，明确 `root_block`、`matched_branch`、`matched_end`。`structure_status != valid` 时只能写“结构候选/待确认”，不得据此判定逻辑 Bug、不可达或给画布修改位置。
 - 分支 Bug 必须同时有当前发布、有效结构、用户明确规则，以及覆盖每个业务分支与空值边界的最小 `scenario_matrix`；只有期望路径与三态静态实际路径不一致才判定。`unknown`、表达式、函数和 SQL 均不得补成真实运行结果。
 

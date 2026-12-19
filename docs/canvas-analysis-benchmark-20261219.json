@@ -1,0 +1,141 @@
+{
+  "kind": "synthetic_local_only",
+  "baseline_ref": "cd022d8 + working-tree changes for event/condition/lock semantics, group_local_steps and whole-entry step_analysis, before canvas speed changes",
+  "platform": "Windows-11-10.0.22000-SP0",
+  "python": "3.12.7",
+  "method": "Run each identical service request once to warm up, then three times with time.perf_counter. Includes a fresh in-memory deepcopy per request. Excludes fixture creation, process startup, database and network I/O.",
+  "fixture": "tests/test_action_match_paging.py:service_with, tests/test_call_flow_scopes.py:node/group/assignment. JS groups main/other/report contain 250/150/15 four-node IfCondition blocks respectively (1660 nodes). Each block has 3 Or predicates on currentTask.status, a status assignment and an id assignment (replaced by CallAction to report when index % 11 == 0), then IfEnd. Node keys ifN, statusN, idN or callN, endN. Identifier ACTION.",
+  "comparison": "No fields removed. Compared complete compact ASCII JSON, preserving key order, including bindings, cursors, truncation and warnings. Each timed result also equals its own warm-up.",
+  "cases": [
+    {
+      "tool": "inspect_action",
+      "args": {
+        "group": "main",
+        "node_key": "id205",
+        "include_params": true
+      },
+      "baseline_ms": [
+        218.77,
+        193.82,
+        197.98
+      ],
+      "candidate_ms": [
+        50.11,
+        50.7,
+        52.2
+      ],
+      "baseline_median_ms": 197.98,
+      "candidate_median_ms": 50.7,
+      "json_ascii_bytes": 3629,
+      "identical_json": true
+    },
+    {
+      "tool": "inspect_action",
+      "args": {
+        "group": "main",
+        "max_nodes": 20
+      },
+      "baseline_ms": [
+        451.73,
+        460.84,
+        310.49
+      ],
+      "candidate_ms": [
+        69.18,
+        67.18,
+        67.51
+      ],
+      "baseline_median_ms": 451.73,
+      "candidate_median_ms": 67.51,
+      "json_ascii_bytes": 19902,
+      "identical_json": true
+    },
+    {
+      "tool": "inspect_control_flow",
+      "args": {
+        "render": "tree_text"
+      },
+      "baseline_ms": [
+        256.09,
+        251.38,
+        266.35
+      ],
+      "candidate_ms": [
+        70.55,
+        56.2,
+        61.72
+      ],
+      "baseline_median_ms": 256.09,
+      "candidate_median_ms": 61.72,
+      "json_ascii_bytes": 1984,
+      "identical_json": true
+    },
+    {
+      "tool": "inspect_control_flow",
+      "args": {
+        "group": "main",
+        "node_key": "status242",
+        "render": "tree_text"
+      },
+      "baseline_ms": [
+        231.46,
+        243.14,
+        243.86
+      ],
+      "candidate_ms": [
+        77.28,
+        57.61,
+        66.04
+      ],
+      "baseline_median_ms": 243.14,
+      "candidate_median_ms": 66.04,
+      "json_ascii_bytes": 6691,
+      "identical_json": true
+    },
+    {
+      "tool": "inspect_control_flow",
+      "args": {
+        "group": "main",
+        "node_key": "status242",
+        "render": "tree_text",
+        "follow_calls": true
+      },
+      "baseline_ms": [
+        692.87,
+        656.8,
+        656.59
+      ],
+      "candidate_ms": [
+        88.46,
+        72.24,
+        74.52
+      ],
+      "baseline_median_ms": 656.8,
+      "candidate_median_ms": 74.52,
+      "json_ascii_bytes": 5882,
+      "identical_json": true
+    },
+    {
+      "tool": "inspect_control_flow",
+      "args": {
+        "group": "main",
+        "render": "tree_text",
+        "include_relations": false
+      },
+      "baseline_ms": [
+        314.1,
+        347.25,
+        327
+      ],
+      "candidate_ms": [
+        156.95,
+        161.47,
+        173.24
+      ],
+      "baseline_median_ms": 327,
+      "candidate_median_ms": 161.47,
+      "json_ascii_bytes": 8606,
+      "identical_json": true
+    }
+  ]
+}

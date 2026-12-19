@@ -1,17 +1,22 @@
 from __future__ import annotations
 
 import hashlib
+import html
 import json
+import math
 import re
+from collections.abc import Callable, Sequence
 from typing import Any
 from .canvas_references import (called_identity, expression_references, expression_variable_accesses,
                                 node_references, select_groups, variable_access)
 from .source_lex import LexedSource
+from gxp_project_context.action_steps import EXCLUDED
 
 
 def _compact(value: Any) -> str:
-    text = re.sub(r"<[^>]+>", "", str(value or ""))
-    return re.sub(r"\s+", " ", text).strip()
+    """Only canvas display markup is HTML. A comparison or a generic type isn't."""
+    text = re.sub(r"</?(?:span|a|strong|b|i|em|br|div|p)(?:\s[^<>]*)?/?>", "", str(value or ""))
+    return re.sub(r"\s+", " ", html.unescape(text)).strip()
 
 
 def _parameter(value: Any) -> str:
@@ -20,7 +25,7 @@ def _parameter(value: Any) -> str:
     for key in ("code", "label", "value"):
         candidate = value.get(key)
         if candidate not in (None, ""):
-            return _compact(candidate)
+            return _compact(candidate) if key == "label" else str(candidate)
     return ""
 
 
@@ -45,7 +50,7 @@ def _operand(value: Any, *, source_path: str, fallback: str = "") -> dict[str, A
         }
     return {
         "kind": "field" if fallback else "literal",
-        "code": fallback or str(value or ""),
+        "code": fallback or ("" if value is None else str(value)),
         "label": fallback,
         "value": value if not fallback else fallback,
         "data_type": "",
@@ -54,63 +59,46 @@ def _operand(value: Any, *, source_path: str, fallback: str = "") -> dict[str, A
     }
 
 
-def condition_ast(condition: Any, *, source_path: str = "condition") -> dict[str, Any] | None:
+def condition_ast(
+    condition: Any, *, source_path: str = "condition", runtime: str = "unknown",
+) -> dict[str, Any] | None:
     """Convert both canvas and database condition shapes to one recursive AST."""
     if not isinstance(condition, dict):
         return None
     nested_where = condition.get("whereConditions")
     if isinstance(nested_where, dict) and not isinstance(condition.get("Filters"), list):
-        return condition_ast(nested_where, source_path=f"{source_path}.whereConditions")
+        return condition_ast(nested_where, source_path=f"{source_path}.whereConditions", runtime="sql")
     filters = condition.get("Filters")
-    if not isinstance(filters, list):
+    if isinstance(filters, list) and filters:
+        children = [
+            child for index, item in enumerate(filters)
+            if (child := condition_ast(item, source_path=f"{source_path}.Filters[{index}]", runtime=runtime))
+        ]
+        if children and all(child["runtime"] == "sql" for child in children):
+            runtime = "sql"
+        # ConditionConfig compiles only the exact "And" token to &&. SQL filters
+        # have a separate schema and keep their own default conjunction.
+        logic = (str(condition.get("Logic") or "AND").upper() if runtime == "sql"
+                 else "AND" if condition.get("Logic") == "And" else "OR")
+        return {"type": "condition_group", "logic": logic, "children": children,
+                "source_path": source_path, "runtime": runtime}
+    field = str(condition.get("Field") or "")
+    if field:
+        runtime = "sql"
+    if not field and condition.get("target") is None:
         return None
-    children: list[dict[str, Any]] = []
-    for index, item in enumerate(filters):
-        if not isinstance(item, dict):
-            continue
-        item_path = f"{source_path}.Filters[{index}]"
-        if isinstance(item.get("Filters"), list):
-            nested = condition_ast(item, source_path=item_path)
-            if nested:
-                children.append(nested)
-            continue
-        field = str(item.get("Field", "") or "")
-        left_value = item.get("target") if item.get("target") is not None else field
-        right_key = next(
-            (
-                key
-                for key in ("value", "ParamInput", "source", "valueTarget")
-                if item.get(key) is not None
-            ),
-            "value",
-        )
-        operator = str(item.get("equalTo", "") or item.get("Operator", ""))
-        if not operator and not field and item.get("target") is None:
-            continue
-        left = _operand(
-            left_value,
-            source_path=f"{item_path}.{'target' if not field else 'Field'}",
-            fallback=field,
-        )
-        right = _operand(item.get(right_key), source_path=f"{item_path}.{right_key}")
-        children.append(
-            {
-                "type": "predicate",
-                "left": left,
-                "operator": operator,
-                "right": right,
-                "data_type": str(
-                    item.get("type", "")
-                    or left.get("data_type", "")
-                    or right.get("data_type", "")
-                ),
-                "source_path": item_path,
-            }
-        )
+    right_key = next((key for key in ("value", "ParamInput", "source", "valueTarget")
+                      if condition.get(key) is not None), "value")
+    left = _operand(condition.get("target", field),
+                    source_path=f"{source_path}.{'Field' if field else 'target'}", fallback=field)
+    right = _operand(condition.get(right_key), source_path=f"{source_path}.{right_key}")
     return {
-        "type": "condition_group",
-        "logic": str(condition.get("Logic", "") or "AND").upper(),
-        "children": children,
+        "type": "predicate",
+        "runtime": runtime,
+        "left": left,
+        "operator": str(condition.get("equalTo") or condition.get("Operator") or ""),
+        "right": right,
+        "data_type": str(condition.get("type") or left["data_type"] or right["data_type"]),
         "source_path": source_path,
     }
 
@@ -118,7 +106,7 @@ def condition_ast(condition: Any, *, source_path: str = "condition") -> dict[str
 def _operand_text(operand: dict[str, Any] | None) -> str:
     operand = operand or {}
     value = operand.get("code") or operand.get("label") or operand.get("value")
-    return _compact(value)
+    return "" if value is None else str(value)
 
 
 def condition_ast_summary(ast: dict[str, Any] | None) -> str:
@@ -154,8 +142,8 @@ def _literal(text: Any) -> tuple[bool, Any]:
     value = str(text).strip()
     if not value:
         return False, None
-    if (value.startswith("\"") and value.endswith("\"")) or (
-        value.startswith("'") and value.endswith("'")
+    if len(value) >= 2 and value[0] in ("'", '"') and value[-1] == value[0] and (
+        value[0] not in value[1:-1] and "\\" not in value
     ):
         return True, value[1:-1]
     if value.lower() == "null":
@@ -168,6 +156,13 @@ def _literal(text: Any) -> tuple[bool, Any]:
 
 
 def _resolve_operand(operand: dict[str, Any], inputs: dict[str, Any]) -> tuple[bool, Any, str]:
+    kind = str(operand.get("kind", "")).lower()
+    if kind in {"custom", "literal", "dictionaryvariable"}:
+        code = operand.get("code") or operand.get("value")
+        if code is not None:
+            resolved, value = _literal(code)
+            if resolved:
+                return True, value, "literal"
     candidates = []
     for key in ("code", "value", "label"):
         candidate = operand.get(key)
@@ -176,21 +171,71 @@ def _resolve_operand(operand: dict[str, Any], inputs: dict[str, Any]) -> tuple[b
     for candidate in candidates:
         if candidate in inputs:
             return True, inputs[candidate], candidate
-        simple = candidate.strip("()")
+        simple = candidate.strip()
+        while simple.startswith("(") and simple.endswith(")"):
+            simple = simple[1:-1].strip()
         if simple in inputs:
             return True, inputs[simple], simple
-        tail = re.search(r"(?:\[['\"]([^'\"]+)['\"]\]|\.([A-Za-z_]\w*))$", simple)
+        tail = re.fullmatch(r"[\w$]+(?:\[['\"]([^'\"]+)['\"]\]|\.([A-Za-z_]\w*))", simple)
         if tail:
             name = tail.group(1) or tail.group(2)
             if name in inputs:
                 return True, inputs[name], name
-    kind = str(operand.get("kind", "")).lower()
-    if kind in {"custom", "literal"}:
-        for candidate in candidates:
-            resolved, value = _literal(candidate)
-            if resolved:
-                return True, value, "literal"
     return False, None, ""
+
+
+def _empty(value: Any, runtime: str, data_type: str) -> bool | None:
+    """Native Web isEmpty, BizflowsCsharpService.IsEmpty and SQL IS NULL."""
+    if runtime == "sql" or value is None:
+        return value is None
+    if data_type.lower() in {"date", "datetime", "guid"}:
+        # The JSON value does not tell us whether conversion has already run.
+        return None
+    if isinstance(value, str):
+        web, server = value == "", value.strip() == ""
+    elif isinstance(value, (list, dict)):
+        web = server = not value
+    elif isinstance(value, (bool, int, float)):
+        web = isinstance(value, float) and math.isnan(value)
+        server = value == 0
+    else:
+        return None
+    if runtime == "js":
+        return web
+    if runtime == "csharp":
+        return server
+    return web if web == server else None
+
+
+def _equal(left: Any, right: Any, runtime: str) -> bool | None:
+    """Compare scalar inputs only where the native conversions are known."""
+    if left is None or right is None:
+        return None if runtime == "sql" else left is right
+    if isinstance(left, (dict, list)) or isinstance(right, (dict, list)):
+        return None
+    if type(left) == type(right) or (type(left) in {int, float} and type(right) in {int, float}):
+        return left == right
+    if runtime == "js":
+        # For ==, booleans and decimal strings are converted to numbers.
+        value, other = (left, right) if isinstance(left, str) else (right, left)
+        if isinstance(value, str):
+            value = value.strip() or "0"
+            if not re.fullmatch(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?", value):
+                return None
+        try:
+            return float(value) == float(other)
+        except OverflowError:
+            return None
+    if runtime == "csharp":
+        if isinstance(left, bool) or isinstance(right, bool):
+            value, other = (left, right) if isinstance(left, bool) else (right, left)
+            if isinstance(other, str):
+                other = other.strip().lower()
+                return value == (other == "true") if other in {"true", "false"} else None
+            return value == (other != 0)
+        if isinstance(left, int) or isinstance(right, int):
+            return str(left) == str(right)
+    return None
 
 
 def evaluate_condition_ast(
@@ -211,6 +256,7 @@ def evaluate_condition_ast(
             result = "false" if "false" in values else "true" if all(v == "true" for v in values) else "unknown"
         return {
             "result": result,
+            "runtime": ast.get("runtime", "unknown"),
             "logic": logic,
             "children": evaluations,
             "unresolved_inputs": list(
@@ -224,16 +270,24 @@ def evaluate_condition_ast(
     left_ok, left, left_source = _resolve_operand(ast.get("left") or {}, inputs)
     right_ok, right, right_source = _resolve_operand(ast.get("right") or {}, inputs)
     operator = str(ast.get("operator", ""))
-    aliases = {"=": "equal", "==": "equal", "!=": "notequal", "<>": "notequal"}
+    runtime = ast.get("runtime", "unknown")
+    aliases = {"=": "equal", "==": "equal", "!=": "notequal", "<>": "notequal",
+               ">": "greaterthan", ">=": "greaterthanorequal", "<": "lessthan", "<=": "lessthanorequal"}
     op = aliases.get(operator.strip(), re.sub(r"[^a-z]", "", operator.lower()))
     unary_null = op in {"equalnull", "isnull", "notequalnull", "isnotnull"}
+    bare = not operator and runtime != "sql"
     matched: bool | None = None
-    if left_ok and (right_ok or unary_null):
+    if left_ok and (right_ok or unary_null or bare):
         try:
-            if op in {"equal", "equalto"}:
-                matched = left == right
-            elif op in {"notequal", "notequalto"}:
-                matched = left != right
+            if bare:
+                if isinstance(left, bool):
+                    matched = left
+                elif runtime == "js":
+                    matched = isinstance(left, (dict, list)) or bool(left)
+            elif op in {"equal", "equalto", "notequal", "notequalto"}:
+                matched = _equal(left, right, runtime)
+                if matched is not None and op.startswith("not"):
+                    matched = not matched
             elif op == "greaterthan":
                 matched = left > right
             elif op == "greaterthanorequal":
@@ -246,22 +300,23 @@ def evaluate_condition_ast(
                 matched = right in left
             elif op == "notcontains":
                 matched = right not in left
-            elif op in {"equalnull", "isnull"}:
-                matched = left is None
-            elif op in {"notequalnull", "isnotnull"}:
-                matched = left is not None
+            elif unary_null:
+                matched = _empty(left, runtime, ast.get("data_type", ""))
+                if matched is not None and op in {"notequalnull", "isnotnull"}:
+                    matched = not matched
         except (TypeError, ValueError):
             matched = None
     unresolved = []
     if not left_ok:
         unresolved.append(_operand_text(ast.get("left")) or "left_operand")
-    if not right_ok and not unary_null:
+    if not right_ok and not (unary_null or bare):
         unresolved.append(_operand_text(ast.get("right")) or "right_operand")
     return {
         "result": "true" if matched is True else "false" if matched is False else "unknown",
         "operator": operator,
+        "runtime": runtime,
         "left_resolved": left_ok,
-        "right_resolved": right_ok or unary_null,
+        "right_resolved": right_ok or unary_null or bare,
         "left_value": left if left_ok else None,
         "right_value": right if right_ok else None,
         "left_source": left_source,
@@ -358,7 +413,42 @@ def _input_assignment_summary(candidate):
     return result
 
 
-def node_facts(node: dict[str, Any]) -> dict[str, Any]:
+def _exit_evidence(value: Any, runtime: str) -> dict[str, Any]:
+    """Describe the native ExitAction parameter, not a deployed SDK result."""
+    evidence = {"runtime": runtime, "source_path": "paramsValue.inputParams.returnValue",
+                "runtime_verified": False, "value_kind": "unknown"}
+    if not value:
+        evidence["value_kind"] = "no_value"
+        return evidence
+    if not isinstance(value, dict) or not isinstance(value.get("code"), str):
+        return evidence
+    code = value["code"]
+    evidence["expression"] = code
+    if value.get("paramTypes") != "custom":
+        evidence["value_kind"] = "expression"
+    elif runtime == "csharp":
+        evidence["value_kind"] = "string"
+    elif runtime == "js":
+        token = code.strip().lower()
+        if token in {"true", "false"}:
+            evidence.update(value_kind="boolean", boolean_value=token == "true")
+        elif not token:
+            evidence["value_kind"] = "no_value"
+        elif re.fullmatch(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?|0x[\da-f]+|0b[01]+|0o[0-7]+", token):
+            evidence["value_kind"] = "number"
+        elif code.strip() not in {"Infinity", "+Infinity", "-Infinity"}:
+            # JS ExitAction quotes non-numeric custom text, including params.ok.
+            evidence["value_kind"] = "string"
+    return evidence
+
+
+def _condition_facts(inputs, runtime):
+    ast = condition_ast(inputs.get("condition"), source_path="paramsValue.inputParams.condition", runtime=runtime)
+    summary = condition_ast_summary(ast)
+    return {"condition": summary, "condition_ast": ast} if summary else {}
+
+
+def node_facts(node: dict[str, Any], *, runtime: str = "unknown") -> dict[str, Any]:
     params = node.get("paramsValue", {}) or {}
     input_params = params.get("inputParams", {}) or {}
     output_params = params.get("outputParams", {}) or {}
@@ -370,7 +460,18 @@ def node_facts(node: dict[str, Any]) -> dict[str, Any]:
     if model:
         facts["model_or_table"] = model
     element_key = str(node.get("elementKey", ""))
-    if element_key == "SetVariable":
+    if element_key == "ComponentEvent":
+        action = input_params.get("action")
+        facts["event_binding"] = {
+            "event_name": input_params.get("eventName"),
+            "target_group_key": action.get("value") if isinstance(action, dict) else None,
+            "runtime_verified": False,
+        }
+    elif element_key == "ExitAction":
+        facts["exit"] = _exit_evidence(input_params.get("returnValue"), runtime)
+    elif element_key == "SyncLock":
+        facts["lock_key"] = _parameter(input_params.get("lockKey"))
+    elif element_key == "SetVariable":
         facts["defined_variable"] = _parameter(output_params.get("variableName"))
         facts["defined_variable_type"] = str(
             (output_params.get("variableName") or {}).get("dataType", "")
@@ -401,14 +502,7 @@ def node_facts(node: dict[str, Any]) -> dict[str, Any]:
     elif element_key in {"ForEachArray", "ForEachDynamicArray"}:
         facts["loop_source"] = _parameter(input_params.get("list"))
         facts["loop_item"] = _parameter(output_params.get("item"))
-    parsed_condition = condition_ast(
-        input_params.get("condition", {}),
-        source_path="paramsValue.inputParams.condition",
-    )
-    condition = condition_ast_summary(parsed_condition)
-    if condition:
-        facts["condition"] = condition
-        facts["condition_ast"] = parsed_condition
+    facts.update(_condition_facts(input_params, runtime))
     filters = _where_filters(input_params)
     if filters:
         facts["filters"] = filters
@@ -485,23 +579,20 @@ def node_facts(node: dict[str, Any]) -> dict[str, Any]:
             for nested_value in value:
                 collect_source_signals(nested_value, key)
             return
+        normalized_key = key.lower().replace("_", "")
+        route = normalized_key in {"url", "requesturl", "apiurl", "endpoint", "route", "path"}
+        if not route and normalized_key not in {
+            "service", "servicename", "controller", "controllername", "classname", "methodname"
+        }:
+            return
         candidate = _compact(value)
         if not candidate or len(candidate) > 200:
             return
-        normalized_key = key.lower().replace("_", "")
-        if normalized_key in {"url", "requesturl", "apiurl", "endpoint", "route", "path"}:
+        if route:
             if candidate.startswith("/") or "/api/" in candidate.lower():
                 api_routes.append(candidate)
-        if normalized_key in {
-            "service",
-            "servicename",
-            "controller",
-            "controllername",
-            "classname",
-            "methodname",
-        }:
-            if re.search(r"(?:Service|ServiceBase|Controller)(?:\.[A-Za-z_]\w*)?$", candidate):
-                service_symbols.append(candidate)
+        elif re.search(r"(?:Service|ServiceBase|Controller)(?:\.[A-Za-z_]\w*)?$", candidate):
+            service_symbols.append(candidate)
 
     collect_source_signals(input_params)
     if api_routes:
@@ -533,6 +624,7 @@ def _component_identity(node: dict[str, Any]) -> dict[str, str]:
         "label": _compact(name.get("label")),
         "component_type": _compact(
             name.get("componentType") or input_params.get("componentType")
+            or (name.get("dataType") if name.get("paramTypes") == "componentsVariable" else "")
         ),
         "model_key": _compact(name.get("modelkey") or name.get("modelKey")),
     }
@@ -565,7 +657,7 @@ class ControlFlowAnalyzer:
         "ForEachObject",
     }
     TRY_BRANCHES = {"Catch", "Finally"}
-    END_FAMILY = {"IfEnd": "if", "LoopEnd": "loop", "EndTry": "try"}
+    END_FAMILY = {"IfEnd": "if", "LoopEnd": "loop", "EndTry": "try", "SyncLockEnd": "lock"}
     READ_NODES = {
         "SelectData",
         "SelectModelData",
@@ -587,6 +679,8 @@ class ControlFlowAnalyzer:
             return "loop"
         if element == "Try":
             return "try"
+        if element == "SyncLock":
+            return "lock"
         if element in cls.IF_BRANCHES or element in cls.END_FAMILY:
             return None
         if element in {
@@ -636,17 +730,21 @@ class ControlFlowAnalyzer:
             "Catch": "catch",
             "Finally": "finally",
             "EndTry": "end_try",
+            "SyncLockEnd": "lock_end",
         }.get(element, f"{family}_root" if family else "statement")
 
     def analyze_group(self, group: dict[str, Any], group_index: int = 0) -> dict[str, Any]:
         nodes = list(group.get("data", []) or [])
         group_key = str(group.get("key", ""))
         group_title = str(group.get("title", ""))
+        runtime = group.get("actionType") or "unknown"
         warnings: list[dict[str, Any]] = []
         metadata: list[dict[str, Any]] = []
         blocks: list[dict[str, Any]] = []
         stack: list[dict[str, Any]] = []
         key_counts: dict[str, int] = {}
+        by_root: dict[str, list[dict]] = {}
+        repeated: dict[str, list[dict]] = {}
         block_by_id: dict[str, dict[str, Any]] = {}
 
         for node in nodes:
@@ -691,8 +789,13 @@ class ControlFlowAnalyzer:
                 "enclosing_path": list(expected_depth),
             }
 
+            if element == "ExitAction":
+                lock = next((frame for frame in reversed(stack) if frame["family"] == "lock"), None)
+                meta["exit_scope"] = "lock" if lock else "action"
+                if lock:
+                    meta["lock_block_key"] = lock["root"]["node_key"]
             if opener_family:
-                facts = node_facts(node)
+                facts = _condition_facts((node.get("paramsValue") or {}).get("inputParams") or {}, runtime)
                 root = _node_ref(index, node)
                 block_id = f"block:{group_key or group_index}:{key or index}"
                 block = {
@@ -749,7 +852,7 @@ class ControlFlowAnalyzer:
                     if frame["block"]["branches"]:
                         frame["block"]["branches"][-1]["body_end"] = index - 1
                     branch = _node_ref(index, node)
-                    facts = node_facts(node)
+                    facts = _condition_facts((node.get("paramsValue") or {}).get("inputParams") or {}, runtime)
                     frame["block"]["branches"].append(
                         {
                             **branch,
@@ -809,13 +912,12 @@ class ControlFlowAnalyzer:
                             "enclosing_path": expected_depth,
                         }
                     )
-                    participant_keys = {
-                        str(branch.get("node_key", "")) for branch in block["branches"]
-                    }
-                    for prior_index, prior in enumerate(metadata):
-                        if str((prior.get("root_block") or {}).get("node_key", "")) == str(
-                            frame["root"].get("node_key", "")
-                        ) or str(nodes[prior_index].get("key", "")) in participant_keys:
+                    # Only direct members close here. Preserve candidate pairings
+                    # even in a malformed group with missing or repeated keys.
+                    for prior in by_root.get(frame["root"]["node_key"], ()):
+                        prior["matched_end"] = end_ref
+                    for branch in block["branches"]:
+                        for prior in repeated.get(branch["node_key"], ()):
                             prior["matched_end"] = end_ref
             elif (self._has_marker(node, "levelMarker") or self._has_marker(node, "endMarker")):
                 warnings.append(
@@ -827,6 +929,9 @@ class ControlFlowAnalyzer:
                         severity="warning",
                     )
                 )
+            by_root.setdefault((meta["root_block"] or {}).get("node_key", ""), []).append(meta)
+            if not key or key_counts[key] > 1:
+                repeated.setdefault(key, []).append(meta)
             metadata.append(meta)
 
         for frame in stack:
@@ -859,6 +964,7 @@ class ControlFlowAnalyzer:
         return {
             "group_key": group_key,
             "group_title": group_title,
+            "action_type": runtime,
             "group_index": group_index,
             "structure_status": status,
             "node_count": len(nodes),
@@ -1027,12 +1133,18 @@ class ControlFlowAnalyzer:
             if not indices:
                 continue
             lines.append(f"group {group['group_title'] or group['group_key']} {{")
+            conditions = {branch["internal_index"]: branch["condition"]
+                          for block in group["blocks"] for branch in block["branches"]}
             for index in sorted(indices):
                 node = group["nodes"][index]
                 meta = group["node_control_flow"][index]
                 role = meta["role"]
-                facts = node_facts(node)
-                condition = facts.get("condition", "")
+                facts = (node_facts(node, runtime=group["action_type"])
+                         if node.get("elementKey") in {"SyncLock", "ComponentEvent", "ExitAction"} else {})
+                condition = conditions.get(index)
+                if condition is None and role == "else_if":  # Orphan branches still carry diagnostic evidence.
+                    inputs = (node.get("paramsValue") or {}).get("inputParams") or {}
+                    condition = _condition_facts(inputs, group["action_type"]).get("condition")
                 indent = "  " * (int(meta["nesting_level"]) + 1)
                 suffix = f" // line {index + 1}, {str(node.get('key', ''))}"
                 if role in {"if_root", "loop_root"}:
@@ -1044,10 +1156,23 @@ class ControlFlowAnalyzer:
                     lines.append(f"{indent}}} else {{{suffix}")
                 elif role == "try":
                     lines.append(f"{indent}try {{{suffix}")
+                elif role == "lock_root":
+                    lines.append(f"{indent}lock ({facts.get('lock_key') or '?'}) {{{suffix}")
                 elif role in {"catch", "finally"}:
                     lines.append(f"{indent}}} {role} {{{suffix}")
-                elif role in {"if_end", "loop_end", "end_try"}:
+                elif role in {"if_end", "loop_end", "end_try", "lock_end"}:
                     lines.append(f"{indent}}}{suffix}")
+                elif "event_binding" in facts:
+                    binding = facts["event_binding"]
+                    component = facts.get("component", {}).get("component_key") or "?"
+                    lines.append(f"{indent}bind {component}.{binding['event_name']} -> {binding['target_group_key']};{suffix}")
+                elif "exit" in facts:
+                    result = facts["exit"]
+                    value = result.get("expression", "")
+                    if result["value_kind"] == "string":
+                        value = json.dumps(value, ensure_ascii=False)
+                    kind = "return (lock)" if meta["exit_scope"] == "lock" else "return"
+                    lines.append(f"{indent}{kind}{' ' + value if value else ''};{suffix}")
                 else:
                     title = self._label(node.get("title") or node.get("elementKey"), 60)
                     lines.append(f"{indent}{title};{suffix}")
@@ -1118,17 +1243,20 @@ class ControlFlowAnalyzer:
             for left, right in zip(ordered, ordered[1:]):
                 if right == left + 1:
                     add_edge(canvas_ids[left], canvas_ids[right], "sequence")
+            # Preserve the original selection order (and hence edge IDs), even
+            # for sparse sets, without a full-group scan for each block.
+            rank = {index: i for i, index in enumerate(indices)}
             for block in group["blocks"]:
                 span_start = int(block["span"]["start"])
                 span_end = block["span"].get("end")
                 span_end = int(span_end) if span_end is not None else len(group["nodes"]) - 1
-                contained = [index for index in indices if span_start <= index <= span_end]
                 if span_start not in indices or span_end not in indices:
                     continue
                 block_id = block["block_id"]
                 control_ids.add(block_id)
                 add_node(block_id, "block", f"{block['family']} block line {span_start + 1}", family=block["family"])
-                for index in contained:
+                contained = (i for i in range(span_start, span_end + 1) if i in indices)
+                for index in sorted(contained, key=rank.__getitem__):
                     add_edge(block_id, canvas_ids[index], "contains")
                 for branch in block["branches"]:
                     index = int(branch["internal_index"])
@@ -1143,7 +1271,14 @@ class ControlFlowAnalyzer:
                 for index, canvas_id in canvas_ids.items():
                     node = group["nodes"][index]
                     element = str(node.get("elementKey", ""))
-                    facts = node_facts(node)
+                    facts = node_facts(node, runtime=group["action_type"])
+                    binding = facts.get("event_binding")
+                    if binding and binding.get("target_group_key"):
+                        key = binding["target_group_key"]
+                        target = f"action:{key}"
+                        add_node(target, "action", key)
+                        add_edge(canvas_id, target, "binds_event", event_name=binding["event_name"],
+                                 component=facts.get("component"))
                     called = facts.get("called_action") or {}
                     if called:
                         identity = str(called.get("target_group_key") or called.get("target_action_identifier") or f"unresolved:{group['group_key']}:{index}")
@@ -1197,7 +1332,7 @@ class ControlFlowAnalyzer:
         kept_ids = {item["id"] for item in kept_nodes}
         candidate_edges = [edge for edge in edges if edge["source"] in kept_ids and edge["target"] in kept_ids]
         control_edges = [edge for edge in candidate_edges if edge["type"] in {"sequence", "contains", "branch_of", "closes"}]
-        other_edges = [edge for edge in candidate_edges if edge not in control_edges]
+        other_edges = [edge for edge in candidate_edges if edge["type"] not in {"sequence", "contains", "branch_of", "closes"}]
         if len(control_edges) > max_edges:
             return {"nodes": [], "edges": [], "unresolved_variables": variable_gaps}, {
                 "nodes": len(all_nodes) > max_nodes,
@@ -1271,18 +1406,20 @@ class ControlFlowAnalyzer:
                     and (end is None or index <= end)
                 }
                 chosen: set[int] = set()
+                # The stack replay already identified the innermost enclosing
+                # block, including the opener, branches and closing marker.
+                spans = {block["span"]["start"]: block["span"]["end"] for block in item["blocks"]}
+                expanded = set()
                 for target in targets:
-                    containing = []
-                    for block in item["blocks"]:
-                        block_end = block["span"].get("end")
-                        block_end = int(block_end) if block_end is not None else count - 1
-                        if int(block["span"]["start"]) <= target <= block_end:
-                            containing.append((block_end - int(block["span"]["start"]), block, block_end))
-                    if containing:
-                        _, block, block_end = min(containing, key=lambda value: value[0])
-                        chosen.update(range(int(block["span"]["start"]), block_end + 1))
-                    else:
+                    root = item["node_control_flow"][target]["root_block"]
+                    if root is None:
                         chosen.add(target)
+                        continue
+                    first = root["internal_index"]
+                    if first not in expanded:
+                        expanded.add(first)
+                        last = spans[first]
+                        chosen.update(range(first, count if last is None else last + 1))
                 selected[item["group_key"]] = chosen
         selected_groups = [item for item in groups if selected.get(item["group_key"])]
         scope_warnings: list[dict[str, Any]] = []
@@ -1327,10 +1464,12 @@ class ControlFlowAnalyzer:
         scenarios: Any = None,
         max_nodes: int = 120,
         max_edges: int = 240,
+        selection: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         max_nodes = max(1, min(int(max_nodes), 300))
         max_edges = max(1, min(int(max_edges), 600))
-        selection = self.resolve_scope(data, group=group, node_key=node_key, start=start, end=end, scope=scope)
+        if selection is None:
+            selection = self.resolve_scope(data, group=group, node_key=node_key, start=start, end=end, scope=scope)
         analysis, groups = selection["analysis"], selection["groups"]
         selected, selected_groups = selection["selected"], selection["selected_groups"]
         group_resolution = selection["group_resolution"]
@@ -1340,7 +1479,8 @@ class ControlFlowAnalyzer:
                 key: item[key]
                 for key in ("group_key", "group_title", "group_index", "structure_status", "node_count")
             }
-            | {"block_count": len(item["blocks"]), "warning_count": len(item["warnings"])}
+            | {"block_count": len(item["blocks"]), "warning_count": len(item["warnings"]),
+               "local_steps": sum(node.get("elementKey") not in EXCLUDED for node in item["nodes"])}
             for item in groups
         ]
         graph, truncation = self._build_graph(
@@ -1353,19 +1493,21 @@ class ControlFlowAnalyzer:
         ) if not summary_only else ({"nodes": [], "edges": []}, {"nodes": False, "edges": False, "control_tree_omitted": False})
         selected_statuses = [item["structure_status"] for item in selected_groups or groups]
         status = "invalid" if "invalid" in selected_statuses else "partial" if "partial" in selected_statuses else "valid"
-        tree_text = "" if truncation.get("control_tree_omitted") else self._tree_text(selected_groups, selected)
         control_relations = {"sequence", "contains", "branch_of", "closes"}
-        dependency_relations = {"calls", "reads", "writes", "filters", "maps_field", "defines", "assigns"}
-        views = {
-            "tree_text": tree_text,
-            "control_mermaid": "" if truncation.get("control_tree_omitted") else self._mermaid(graph, control_relations),
-            "dependency_mermaid": self._mermaid(graph, dependency_relations),
-        }
+        dependency_relations = {"calls", "binds_event", "reads", "writes", "filters", "maps_field", "defines", "assigns"}
+        requested = {"tree_text", "control_mermaid", "dependency_mermaid"}
         if render:
             requested = {render} if isinstance(render, str) else set(render)
             aliases = {"tree": "tree_text", "control": "control_mermaid", "dependency": "dependency_mermaid"}
             requested = {aliases.get(item, item) for item in requested}
-            views = {key: value for key, value in views.items() if key in requested}
+        views = {}
+        omitted = truncation.get("control_tree_omitted")
+        if "tree_text" in requested:
+            views["tree_text"] = "" if omitted else self._tree_text(selected_groups, selected)
+        if "control_mermaid" in requested:
+            views["control_mermaid"] = "" if omitted else self._mermaid(graph, control_relations)
+        if "dependency_mermaid" in requested:
+            views["dependency_mermaid"] = self._mermaid(graph, dependency_relations)
         return {
             "schema_version": analysis["schema_version"],
             "graph_schema_version": "2.0",
@@ -1402,6 +1544,32 @@ class ControlFlowAnalyzer:
         }
 
 
+class _NodeMatches(Sequence):
+    """Request-local, order-preserving view; page reads only materialize requested nodes."""
+
+    def __init__(self, size: int, read: Callable[[int], dict[str, Any]]) -> None:
+        self._size = size
+        self._read = read
+        self._cache: dict[int, dict[str, Any]] = {}
+
+    def __len__(self):
+        return self._size
+
+    def __getitem__(self, index):
+        if isinstance(index, slice):
+            return [self[i] for i in range(*index.indices(self._size))]
+        if index < 0:
+            index += self._size
+        if not 0 <= index < self._size:
+            raise IndexError(index)
+        if index not in self._cache:
+            self._cache[index] = self._read(index)
+        return self._cache[index]
+
+    def project(self, transform):
+        return _NodeMatches(self._size, lambda i: transform(self[i]))
+
+
 class CanvasInspector:
     def __init__(self) -> None:
         self.control_flow = ControlFlowAnalyzer()
@@ -1417,14 +1585,28 @@ class CanvasInspector:
         end: int | None = None,
         include_params: bool = False,
     ) -> list[dict[str, Any]]:
+        return list(self.match_nodes(
+            data, group=group, terms=terms, node_key=node_key, start=start, end=end,
+            include_params=include_params,
+        ))
+
+    def match_nodes(
+        self,
+        data: dict[str, Any] | str,
+        *,
+        group: str | None = None,
+        terms: list[str] | None = None,
+        node_key: str | None = None,
+        start: int | None = None,
+        end: int | None = None,
+        include_params: bool = False,
+    ) -> _NodeMatches:
         if isinstance(data, str):
             data = json.loads(data)
         terms = [term.lower() for term in (terms or []) if term]
-        result = []
-        selected_groups, selection = select_groups(data.get("actionData", []) or [], group)
+        positions = []
+        selected_groups, _ = select_groups(data.get("actionData", []) or [], group)
         for group_index, action_group in enumerate(selected_groups):
-            group_title = str(action_group.get("title", ""))
-            group_key = str(action_group.get("key", ""))
             nodes = action_group.get("data", []) or []
             control = self.control_flow.analyze_group(action_group, group_index)
             locations = {
@@ -1443,37 +1625,53 @@ class CanvasInspector:
                     blob = json.dumps(node, ensure_ascii=False).lower()
                     if not any(term in blob for term in terms):
                         continue
-                parents = []
-                for parent_key in node.get("depth", []) or []:
-                    location = locations.get(str(parent_key))
-                    parents.append(
-                        _node_ref(*location)
-                        if location
-                        else {"node_key": str(parent_key), "unresolved": True}
-                    )
-                item = {
-                    "action_group": group_title,
-                    "group_key": group_key,
-                    **_node_ref(index, node),
-                    "description": _compact(node.get("description")),
-                    "parent_path": parents,
-                    "previous_node": _node_ref(index - 1, nodes[index - 1]) if index else None,
-                    "next_node": _node_ref(index + 1, nodes[index + 1])
-                    if index + 1 < len(nodes)
-                    else None,
-                    "facts": node_facts(node),
-                    "control_flow": control["node_control_flow"][index],
-                }
-                if include_params:
-                    item["paramsValue"] = node.get("paramsValue", {})
-                called = item["facts"].get("called_action")
-                if called and called.get("kind") == "local":
-                    targets = [candidate for candidate in data.get("actionData", []) if candidate.get("key") == called.get("target_group_key")]
-                    called["resolution_status"] = "resolved" if len(targets) == 1 else "ambiguous" if targets else "unresolved"
-                for reference in item["facts"].get("references", []):
-                    reference["scope"] = group_key
-                result.append(item)
-        return result
+                positions.append((control, locations, index))
+
+        def read(position):
+            control, locations, index = positions[position]
+            group_title, group_key = control["group_title"], control["group_key"]
+            nodes = control["nodes"]
+            node = nodes[index]
+            parents = []
+            for parent_key in node.get("depth", []) or []:
+                location = locations.get(str(parent_key))
+                parents.append(
+                    _node_ref(*location)
+                    if location
+                    else {"node_key": str(parent_key), "unresolved": True}
+                )
+            item = {
+                "action_group": group_title,
+                "group_key": group_key,
+                **_node_ref(index, node),
+                "description": _compact(node.get("description")),
+                "parent_path": parents,
+                "previous_node": _node_ref(index - 1, nodes[index - 1]) if index else None,
+                "next_node": _node_ref(index + 1, nodes[index + 1])
+                if index + 1 < len(nodes)
+                else None,
+                "facts": node_facts(node, runtime=control["action_type"]),
+                "control_flow": control["node_control_flow"][index],
+            }
+            if include_params:
+                item["paramsValue"] = node.get("paramsValue", {})
+            called = item["facts"].get("called_action")
+            if called and called.get("kind") == "local":
+                targets = [candidate for candidate in data.get("actionData", []) if candidate.get("key") == called.get("target_group_key")]
+                called["resolution_status"] = "resolved" if len(targets) == 1 else "ambiguous" if targets else "unresolved"
+            event = item["facts"].get("event_binding")
+            if event:
+                key = event.get("target_group_key")
+                targets = [candidate for candidate in data.get("actionData", []) if key and candidate.get("key") == key]
+                event["resolution_status"] = "resolved" if len(targets) == 1 else "ambiguous" if targets else "unresolved"
+                if len(targets) == 1:
+                    event["group_title"] = targets[0].get("title")
+                    event["action_type"] = targets[0].get("actionType")
+            for reference in item["facts"].get("references", []):
+                reference["scope"] = group_key
+            return item
+
+        return _NodeMatches(len(positions), read)
 
     def inspect_control_flow(
         self,
@@ -1522,7 +1720,7 @@ class CanvasInspector:
                         continue
                     parent_index, parent_node = location
                     parent_type = str(parent_node.get("elementKey", ""))
-                    parent_facts = node_facts(parent_node)
+                    parent_facts = node_facts(parent_node, runtime=control["action_type"])
                     parent = _node_ref(parent_index, parent_node)
                     parent["branch"] = {
                         "IfCondition": "if",
@@ -1552,7 +1750,7 @@ class CanvasInspector:
                             "control_flow": flow})
                     else:
                         unresolved_assignments.append({**location,
-                            "assignment_target": facts["assignment_target"],
+                            "assignment_target": facts.get("assignment_target"),
                             "assignment_attribute": facts.get("assignment_attribute"),
                             "reason": facts.get("assignment_unresolved") or "unresolved_assignment_target"})
                     continue
@@ -1831,7 +2029,7 @@ class CanvasInspector:
         }
 
     @staticmethod
-    def focus_fields(nodes: list[dict[str, Any]], fields: list[str]) -> list[dict[str, Any]]:
+    def focus_fields(nodes: Sequence[dict[str, Any]], fields: list[str]) -> list[dict[str, Any]]:
         requested = {field.strip().lower() for field in fields if field and field.strip()}
         if not requested:
             return []
@@ -1983,6 +2181,7 @@ class CanvasInspector:
                 for index, node in enumerate(group.get("data", []) or []):
                     result[(group_key, str(node.get("key", "")))] = {
                         "group_title": group_title,
+                        "action_type": group.get("actionType") or "unknown",
                         "index": index,
                         "node": node,
                     }
@@ -2065,8 +2264,8 @@ class CanvasInspector:
         branch_changes = []
         pairing_changes = []
         for key in common_keys:
-            left_facts = node_facts(left_nodes[key]["node"])
-            right_facts = node_facts(right_nodes[key]["node"])
+            left_facts = node_facts(left_nodes[key]["node"], runtime=left_nodes[key]["action_type"])
+            right_facts = node_facts(right_nodes[key]["node"], runtime=right_nodes[key]["action_type"])
             if left_facts.get("condition_ast") != right_facts.get("condition_ast"):
                 condition_changes.append(
                     {

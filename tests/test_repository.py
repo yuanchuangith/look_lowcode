@@ -4,7 +4,7 @@ import unittest
 import hashlib
 from contextlib import contextmanager
 
-from gxp_core.repository import GxpRepository, RepositoryError, _page_similarity
+from gxp_core.repository import DesignNotFound, GxpRepository, RepositoryError, _page_similarity
 from gxp_core.sql_guard import validate_readonly_sql
 
 
@@ -99,6 +99,27 @@ class RepositoryTests(unittest.TestCase):
         self.assertEqual({"ref_id": "ref-1", "published": 0}, parameters)
         self.assertIn("ORDER BY `lastModificationTime` DESC, `creationTime` DESC, `id` ASC LIMIT 1", sql)
         self.assertEqual(1, cap)
+
+    def test_pinned_design_does_not_fetch_the_metadata_history(self):
+        action = {"action_type": "public", "ref_id": "ref-1", "action_code": "ACTION01"}
+        archived = {"design_id": "old", "ref_id": "ref-1", "is_publish": 1, "is_deleted": 1,
+                    "data": "{}", "csharp_code": ""}
+        database = QueueDatabase([[action], [archived], [], [archived]])
+        repository = GxpRepository(database)
+        repository._columns = lambda table: self.design_columns()
+        repository.resolve_action("ACTION01")
+        result = repository.load_design("ref-1", design_id="old")
+        self.assertEqual("old", result["design_id"])
+        self.assertEqual(2, len(database.calls))
+        sql, params, cap = database.calls[-1]
+        self.assertEqual({"ref_id": "ref-1", "design_id": "old"}, params)
+        self.assertIn("`ref_Id`=%(ref_id)s AND `id`=%(design_id)s", sql)
+        self.assertEqual(1, cap)
+        with self.assertRaises(DesignNotFound):
+            repository.load_design("ref-1", design_id="old", include_deleted=False)
+        self.assertIn("`isDeleted`=0", database.calls[-1][0])
+        with self.assertRaises(DesignNotFound):
+            repository.load_design("ref-1", design_id="OLD")
 
     def test_canvas_only_load_keeps_full_content_hash_without_transferring_csharp(self):
         source = '// 中文🙂\r\nclass A { string Name = "test"; }'

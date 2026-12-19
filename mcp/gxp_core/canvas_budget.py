@@ -97,6 +97,25 @@ def canvas_payload(result: dict[str, Any], limit: int, *, identifier: str, tool:
         bounded["nodes_truncated"] = len(bounded["nodes"]) < len(result.get("nodes", [])) or result.get("nodes_truncated", False)
     if payload_size(bounded) > limit:
         bounded = bounded_payload(bounded, limit)
+    if "group_local_steps" in result:
+        with_steps = {**bounded, "group_local_steps": result["group_local_steps"]}
+        if payload_size(with_steps) <= limit:
+            bounded = with_steps
+    analysis = result.get("step_analysis")
+    if analysis:
+        # Keep the count and its coverage together, even when the graph and
+        # per-group contributions cannot fit in a single response.
+        bounded.pop("step_analysis", None)
+        rows = analysis["entries"]
+        compact = {key: analysis[key] for key in ("scope", "limit", "complete")}
+        compact.update(entry_count=len(rows), details_omitted=True, entries=[
+            {key: row[key] for key in ("group_key", "steps", "complete", "call_depth", "control_depth")}
+            for row in rows[:5]])
+        for detail in (analysis, compact):
+            with_steps = {**bounded, "step_analysis": detail}
+            if payload_size(with_steps) <= limit:
+                bounded = with_steps
+                break
     return bounded
 
 

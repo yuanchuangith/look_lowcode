@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import unittest
 
-from gxp_core.canvas import CanvasInspector, ControlFlowAnalyzer, condition_ast, evaluate_condition_ast
+from gxp_core.canvas import CanvasInspector, ControlFlowAnalyzer, condition_ast, condition_ast_summary, evaluate_condition_ast
 
 
 def predicate(field: str, operator: str, value: str | None = None) -> dict:
@@ -34,6 +34,51 @@ def design(nodes: list[dict]) -> dict:
 
 
 class ConditionAstTests(unittest.TestCase):
+    def test_runtime_specific_empty_conditions_in_canvas_and_scenario(self):
+        for runtime, empty, present in (
+            ("js", ("", None, [], {}), (" ", 0, False, "2026")),
+            ("csharp", ("", "  ", None, 0, False, []), ("2026", 1, True)),
+        ):
+            data = design([block_node("if", "IfCondition", filters=[predicate("year", "EqualNull")]),
+                           block_node("stop", "ExitAction"), block_node("end", "IfEnd")])
+            data["actionData"][0]["actionType"] = runtime
+            scenarios = {str(i): {"year": v} for i, v in enumerate((*empty, *present))}
+            flow = CanvasInspector().inspect_control_flow(data, group="main", scenarios=scenarios)
+            for i, row in enumerate(flow["scenario_matrix"]):
+                with self.subTest(runtime=runtime, inputs=row["inputs"]):
+                    self.assertEqual(i < len(empty), bool(row["statically_reachable_nodes"]))
+                    self.assertEqual(runtime, row["blocks"][0]["branches"][0]["evaluation"]["runtime"])
+        sql = condition_ast({"Filters": [{"Field": "year", "Operator": "IsNull"}]})
+        self.assertEqual("AND", sql["logic"])
+        self.assertEqual("false", evaluate_condition_ast(sql, {"year": ""})["result"])
+        self.assertEqual("true", evaluate_condition_ast(sql, {"year": None})["result"])
+        self.assertEqual("unknown", evaluate_condition_ast(condition_ast(predicate("year", "EqualNull")),
+                                                           {"year": 0})["result"])
+
+    def test_native_missing_logic_single_leaf_and_code_preservation(self):
+        ast = condition_ast({"Filters": [predicate("x", "Equal", "'Y'"),
+                                         predicate("y", "Equal", "'Y'")]}, runtime="js")
+        self.assertEqual("OR", ast["logic"])
+        self.assertEqual("true", evaluate_condition_ast(ast, {"x": "Y", "y": "N"})["result"])
+        leaf = condition_ast({"target": {"paramTypes": "localVariable", "code": "ok"}}, runtime="js")
+        self.assertEqual("condition.target", leaf["left"]["source_path"])
+        self.assertEqual("true", evaluate_condition_ast(leaf, {"ok": True})["result"])
+        code = "a < 5 && b > 7"
+        opaque = condition_ast({"target": {"paramTypes": "custom", "code": code}})
+        self.assertEqual(code, condition_ast_summary(opaque))
+        self.assertEqual("unknown", evaluate_condition_ast(opaque, {"a": 1, "b": 10})["result"])
+        call = condition_ast({"target": {"paramTypes": "custom", "code": "ok()"}}, runtime="js")
+        self.assertEqual("unknown", evaluate_condition_ast(call, {"ok": True})["result"])
+        source = 'new List<Dictionary<string, object>>()'
+        variable = block_node("var", "SetVariable", variableValue={"code": source})
+        self.assertEqual(source, CanvasInspector().inspect(design([variable]))[0]["facts"]["variable_value"])
+
+    def test_js_equality_and_csharp_custom_equals_differ_for_empty_string_and_zero(self):
+        for runtime, expected in (("js", "true"), ("csharp", "false"), ("unknown", "unknown")):
+            with self.subTest(runtime=runtime):
+                ast = condition_ast(predicate("year", "Equal", "0"), runtime=runtime)
+                self.assertEqual(expected, evaluate_condition_ast(ast, {"year": ""})["result"])
+
     def test_nested_and_or_ast_and_three_state_evaluation(self) -> None:
         raw = {
             "Logic": "And",
@@ -61,6 +106,30 @@ class ConditionAstTests(unittest.TestCase):
 
 
 class ControlFlowPairingTests(unittest.TestCase):
+    def test_periodic_source_lock_is_a_closed_block_with_local_exit(self):
+        nodes = [
+            block_node("guard", "IfCondition", [], [predicate("needLock", "Equal", "true")]),
+            block_node("lock", "SyncLock", ["guard"], lockKey={"code": "userKey"}),
+            block_node("call", "CallAction", ["guard", "lock"]),
+            block_node("inside", "ExitAction", ["guard", "lock"]),
+            block_node("release", "SyncLockEnd", ["guard", "lock"]),
+            block_node("end", "IfEnd", ["guard"]),
+            block_node("outside", "ExitAction", []),
+        ]
+        inspected = CanvasInspector().inspect(design(nodes))
+        inner = inspected[3]["control_flow"]
+        self.assertEqual("valid", inner["structure_status"])
+        self.assertEqual("lock", inner["root_block"]["node_key"])
+        self.assertEqual("release", inner["matched_end"]["node_key"])
+        self.assertEqual("lock", inner["exit_scope"])
+        self.assertEqual("action", inspected[6]["control_flow"]["exit_scope"])
+        block = ControlFlowAnalyzer().inspect(design(nodes), group="main", node_key="call")
+        self.assertEqual(["lock"], [b["family"] for b in block["blocks"]])
+        self.assertIn("lock (userKey)", block["views"]["tree_text"])
+        self.assertIn("return (lock)", block["views"]["tree_text"])
+        nodes[4]["elementKey"] = "EndTry"
+        self.assertEqual("invalid", ControlFlowAnalyzer().analyze(design(nodes))["structure_status"])
+
     def test_if_without_else_and_if_else_pairing(self) -> None:
         nodes = [
             block_node("if-1", "IfCondition", [], [predicate("x", "NotEqualNull")]),
@@ -177,6 +246,21 @@ class ControlFlowPairingTests(unittest.TestCase):
         self.assertEqual({"inner", "target", "inner-end"}, canvas_keys)
         self.assertEqual(["inner"], [item["root"]["node_key"] for item in result["blocks"]])
 
+    def test_range_expands_adjacent_inner_blocks_and_unclosed_candidates(self):
+        nodes = [
+            block_node("outer", "IfCondition"), block_node("one", "IfCondition"),
+            block_node("hit", "SetVariable"), block_node("end-one", "IfEnd"),
+            block_node("two", "IfCondition"), block_node("end-two", "IfEnd"),
+            block_node("end-outer", "IfEnd"), block_node("bad", "IfCondition"),
+            block_node("tail", "ExitAction"),
+        ]
+        analyzer = ControlFlowAnalyzer()
+        inside = analyzer.resolve_scope(design(nodes), start=2, end=4)
+        self.assertEqual({1, 2, 3, 4, 5}, inside["selected"]["main"])
+        tail = analyzer.resolve_scope(design(nodes), node_key="tail")
+        self.assertEqual({7, 8}, tail["selected"]["main"])
+        self.assertEqual("invalid", tail["analysis"]["structure_status"])
+
 
 class ControlFlowGraphAndScenarioTests(unittest.TestCase):
     def test_dependency_edges_stable_ids_mermaid_escape_and_truncation(self) -> None:
@@ -273,6 +357,33 @@ class ControlFlowGraphAndScenarioTests(unittest.TestCase):
 
 
 class InspectActionCompatibilityTests(unittest.TestCase):
+    def test_component_binding_points_to_group_without_treating_it_as_an_immediate_call(self):
+        data = design([block_node("bind", "ComponentEvent", name={"paramTypes": "componentsVariable",
+            "value": "componentsVariable-plan", "dataType": "FormTables"},
+            eventName="onBeforeOpen", action={"value": "open"})])
+        data["actionData"].append({"key": "open", "actionType": "js", "title": "打开前", "data": [
+            block_node("output", "SetVariableValue", variableName={"code": "returnValue"},
+                       attributeValue={"code": "false"}),
+            block_node("deny", "ExitAction", returnValue={"paramTypes": "custom", "code": "false"}),
+            block_node("text", "ExitAction", returnValue={"paramTypes": "custom", "code": "params.ok"}),
+        ]})
+        inspector = CanvasInspector()
+        bind, output, deny, text = [row["facts"] for row in inspector.inspect(data)]
+        self.assertEqual("FormTables", bind["component"]["component_type"])
+        self.assertEqual("onBeforeOpen", bind["event_binding"]["event_name"])
+        self.assertEqual("open", bind["event_binding"]["target_group_key"])
+        self.assertEqual("resolved", bind["event_binding"]["resolution_status"])
+        self.assertNotIn("called_action", bind)
+        self.assertNotIn("exit", output)
+        self.assertIs(False, deny["exit"]["boolean_value"])
+        self.assertEqual("string", text["exit"]["value_kind"])
+        self.assertFalse(text["exit"]["runtime_verified"])
+        flow = inspector.inspect_control_flow(data, scope="action")
+        self.assertIn("binds_event", [edge["type"] for edge in flow["graph"]["edges"]])
+        self.assertIn('return "params.ok"', flow["views"]["tree_text"])
+        data["actionData"].pop()
+        self.assertEqual("unresolved", inspector.inspect(data)[0]["facts"]["event_binding"]["resolution_status"])
+
     def test_inspect_action_old_fields_remain_and_control_flow_is_incremental(self) -> None:
         nodes = [block_node("if", "IfCondition"), block_node("end", "IfEnd")]
         item = CanvasInspector().inspect(design(nodes), node_key="if")[0]

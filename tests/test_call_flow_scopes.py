@@ -4,6 +4,7 @@ import unittest
 
 from gxp_core.call_flow import expand_calls
 from gxp_core.canvas import CanvasInspector
+from gxp_core.canvas_budget import canvas_payload, payload_size
 
 
 GLOBAL = "self.globalVariables['selection_id']"
@@ -45,6 +46,41 @@ def expand(root, **kwargs):
 
 
 class CallFlowScopeTests(unittest.TestCase):
+    def test_whole_entry_size_counts_sites_not_unique_groups_or_executions(self):
+        child = snapshot(group("main", node("hint", "CustomExt"), node("ret", "ExitAction")), ref_id="child")
+        root = snapshot(group("main", node("register", "ComponentEvent", action={"value": "open"}),
+                    node("a", "CallAction", actionName={"value": "work"}),
+                    node("b", "CallAction", actionName={"value": "work"})),
+            group("work", node("public", "CallPublicAction", actionName={"id": "child"})),
+            group("open", node("debug", "breakpoint"), node("return", "ExitAction")))
+        evidence = {}
+        expand_calls(Repository({"child": child}), CanvasInspector(), root, group=None, node_key=None,
+                     scope="action", version="published", at_time=None, step_analysis=evidence)
+        self.assertTrue(evidence["complete"])
+        self.assertEqual({"child": "child-design"}, evidence["public_designs"])
+        self.assertEqual([("main", 7), ("open", 1)], [(row["group_key"], row["steps"]) for row in evidence["entries"]])
+        self.assertEqual(2, evidence["entries"][0]["contributions"][-1]["visits"])
+
+    def test_partial_calls_do_not_report_a_complete_entry(self):
+        root = snapshot(group("main", node("call", "CallPublicAction", actionName={"code": "missing"})))
+        evidence = {}
+        expand(root, step_analysis=evidence)
+        self.assertFalse(evidence["complete"])
+        self.assertEqual("public_unavailable", evidence["entries"][0]["unresolved"][0]["reason"])
+
+    def test_large_graph_keeps_entry_count_and_coverage_together(self):
+        root = snapshot(group("main", *(node(str(i), "CallAction", actionName={"value": "missing"})
+                                        for i in range(190))))
+        evidence = {}
+        flow = expand(root, step_analysis=evidence)
+        response = canvas_payload({"call_flow": flow, "step_analysis": evidence}, 8192,
+                                  identifier="root", tool="inspect_control_flow")
+        self.assertLessEqual(payload_size(response), 8192)
+        self.assertTrue(response["step_analysis"]["details_omitted"])
+        entry = response["step_analysis"]["entries"][0]
+        self.assertEqual(190, entry["steps"])
+        self.assertFalse(entry["complete"])
+
     def test_global_identity_is_shared_but_local_and_property_targets_stay_distinct(self):
         root = snapshot(
             group("main", assignment("fresh", GLOBAL, "newId"),

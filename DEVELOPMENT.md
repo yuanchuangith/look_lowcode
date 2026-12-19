@@ -27,7 +27,9 @@
 - 同一动作的草稿和发布是两个副本，只有发布驱动运行。保持动作身份、设计 ID、节点 Key、环境和版本绑定；静态、数据型和真实运行证据分别表达。
 - 默认先定位再精读。过滤审计和异常输出默认 `response_detail="summary"`、16 KiB，完整模式也受预算约束；分页游标绑定查询条件和证据版本。摘要、截断、零命中或预算中断不能证明完整或不存在。细节见 [诊断输出契约](skills/gxp-lowcode-debug/references/diagnostic-output.md)。
 - 过滤审计的 `writers/writer_count` 始终表示 DataFilter。摘要将过滤输入赋值集中为 `input_assignment_catalog`，各 writer 用 `input_assignment_refs` 引用；完整记录保留 `input_assignment_candidates`。同一动作设计的全局变量跨组共享，局部变量保留分组作用域，属性写入与整变量替换分开。静态候选和分组排列不证明运行顺序；相关完整性及未解析范围见 `input_assignment_coverage` 和 [过滤审计](skills/gxp-lowcode-debug/references/component-filter-audit.md)。
-- `inspect_action` 的定位结果按完整节点事实分页，不用递归裁剪丢掉赋值表达式或匹配总数；`match_cursor` 与参数批读的 `batch_cursor` 分开。控制树和调用展开共用闭合块范围，调用图的 `selected_scope` 表明实际入口；无法展开或超过预算时保留未完成状态。详见[诊断输出契约](skills/gxp-lowcode-debug/references/diagnostic-output.md)。
+- `inspect_action` 先定位全部命中，再按页提取节点事实。提供 `focus_fields` 时仍检查全部候选引用；`match_cursor` 与参数批读的 `batch_cursor` 分开。控制树和调用展开在同一请求、同一入口内共用闭合块范围，调用图的 `selected_scope` 表明实际入口；范围外的结构错误和未完成状态仍须报告。见[诊断输出契约](skills/gxp-lowcode-debug/references/diagnostic-output.md)和[大画布离线对照测量](docs/canvas-analysis-benchmark-20261219.json)。
+- `load_design` 按明确的 RefId 和设计 ID 直接读取指定快照；当前副本绑定仍按活动角色取数并核对身份，历史时点仍按时点筛选。切勿把归档设计当成当前发布。
+- 控制流按分组运行端解释原生条件，保留表达式原文，SQL 筛选独立处理。组件事件绑定和直接调用分别建边；`ExitAction` 的参数事实与锁内退出范围不代表 SDK 已转发。有效步骤按完整入口的全部分支和每次调用计数，核对边界及示例见[分支复核](skills/gxp-lowcode-debug/references/branch-verification.md#事件保护范围和有效步骤)。
 - 源码索引为 v4：每层记录实际解析字节的 SHA-256，并与 generation 原子发布；即时读取必须核对并复用同一份字节，旧索引按层重建。见 [源码证据](skills/gxp-lowcode-debug/references/source-code-evidence.md)。
 - 图谱仅保存已确认的 metadata-only 事实和完整支持集合。整案替换必须精确读取完整 `case_snapshot`，检查 `complete/replacement_safe` 并带并发令牌；不能拼接邻域。见 [图谱契约](docs/business-logic-graph-contract.md)和[图谱工作流](skills/gxp-lowcode-debug/references/business-logic-graph.md)。
 - 图查询默认 5 秒工作预算不是包含初始化、旧 JSON 导入或锁等待的严格端到端上限。提前中断返回不完整状态，不给完整计数、案例不存在或全局孤岛结论。
