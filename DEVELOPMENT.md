@@ -8,7 +8,7 @@
 
 | 位置 | 开发职责 |
 | --- | --- |
-| [mcp/server.py](mcp/server.py) | 本地 stdio 工具注册、参数与响应边界；当前 45 个工具 |
+| [mcp/server.py](mcp/server.py) | 本地 stdio 工具注册、参数与响应边界；当前 46 个工具 |
 | [mcp/http_server.py](mcp/http_server.py) | HTTP 入口，只注册 16 个 Look 工具，不开放本机扩展 |
 | [mcp/gxp_core/service.py](mcp/gxp_core/service.py) | 动作、副本、画布、诊断与交接的服务编排 |
 | [mcp/gxp_core/repository.py](mcp/gxp_core/repository.py)、[sql_guard.py](mcp/gxp_core/sql_guard.py) | 业务库只读访问、SQL 校验与查询限制 |
@@ -21,6 +21,8 @@
 | `scripts/`、`tests/`、`deploy/` | 启动/安装/验证、离线回归、HTTP 部署配置 |
 
 ## 修改时必须保持的契约
+
+本机 `export_debug_snapshot` 使用 `debug_snapshot.py` 在开发库只读一致快照内核对活动版本，`debug_samples.py` 按机构和业务键形成覆盖范围。三条根记录不代表整个查询范围，按实际主键记录；关联结果必须读全。HTTP 不注册此工具。调试票据和生成代码只在 Windows 本机内存管道传输；`debug_transfer.py` 随 Look、Write 独立打包，与 Debug 的 `transfer.py` 保持同一协议。
 
 - 数据库只读，不增加业务写入、草稿保存或发布能力。结构化工具优先，SQL 必须经过现有防护；凭据不进入工具参数、日志或报告。开发环境证据不能证明生产结论。
 - 新增或改变业务规则先以业务语言说明旧行为、新行为、影响场景和失败后果，并取得明确确认；当前配置不自动等于已确认需求。异步结束路径不向外抛错，实际执行单元内留错并隔离失败；配套 Write 的候选差异和人工规则确认契约见技能引用。矩阵当前规则清单与生产补偿取证见[本次修复材料](docs/matrix-postflow-repair-20261205.md)。

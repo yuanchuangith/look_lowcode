@@ -1,6 +1,6 @@
 # gxp-lowcode-readonly
 
-GXP 低代码只读诊断 MCP。服务不会执行数据库写入、画布保存或发布。Windows/macOS/Linux 本地 stdio 包含 16 个 Look 工具、5 个 CPM 快照工具、7 个开发库 Schema/可信关系工具、8 个本地源码与动作取证工具、6 个本地业务图谱工具、2 个本机交接工具和 1 个本机数据库设置工具，共 45 个。公网 Streamable HTTP 8890 注册 16 个 Look 工具。关系否决和恢复、业务关系图、编辑交接及数据库设置仅在本机。
+GXP 低代码只读诊断 MCP。服务不会执行数据库写入、画布保存或发布。Windows/macOS/Linux 本地 stdio 包含 16 个 Look 工具、5 个 CPM 快照工具、7 个开发库 Schema/可信关系工具、8 个本地源码与动作取证工具、6 个本地业务图谱工具、2 个本机交接工具、1 个 Windows 调试快照工具和 1 个本机数据库设置工具，共 46 个。公网 Streamable HTTP 8890 注册 16 个 Look 工具。关系否决和恢复、业务关系图、编辑交接及数据库设置仅在本机。
 
 ## 文档入口
 
@@ -61,7 +61,7 @@ python scripts/install_claude.py --verify-only
 - 自动设置模块路径并发现测试，不需要 `pytest` 或手工设置 `PYTHONPATH`。无匹配测试、导入错误或断言失败均返回非零退出码。测试数量、耗时以实际输出为准。
 - 默认跳过真实数据库测试，即使外部设置了 `GXP_LIVE_TEST=1`；只有显式传入 `--live` 才启用在线只读检查。
 - Claude 安装默认验证 MCP，`--verify` 显式启用，`--no-verify` 跳过；`--verify-only` 只验证，不安装、不改配置。`--verify-timeout 15` 设置协议交互超时，另预留最多 15 秒清理子进程。
-- 自检通过实际 `scripts/start_mcp.mjs` 启动服务，执行 `initialize`、`ping`、`tools/list`，要求 45 个不重名工具。失败返回非零退出码。业务功能和数据库连接需另行验证。
+- 自检通过实际 `scripts/start_mcp.mjs` 启动服务，执行 `initialize`、`ping`、`tools/list`，要求 46 个不重名工具。失败返回非零退出码。业务功能和数据库连接需另行验证。
 - Windows 使用目录联接，Linux/macOS 使用目录软链接。相同链接重复安装保持不变；仅替换已有链接，遇到真实文件或目录会报错并保留内容，请先手工确认并迁移冲突目录。
 
 ## 本地业务关系网与数据流转图
@@ -255,4 +255,4 @@ LoadCredential=db-password:/etc/gxp-lowcode-readonly/db-password
 2. 数据库白名单/ACL 允许服务主机 `43.135.137.212` 使用专用只读账号连接。
 3. CPM 页面 Network 中请求直达 `43.135.137.212:8890/mcp`，完成 Session、CORS 和至少一次真实只读工具调用。
 
-历史服务器验收曾列出 11 个工具。当前本地 stdio 定义为 45 个工具，HTTP MCP 入口注册 16 个 Look 工具。关系否决记录、开发库 Schema 快照、源码索引、动作写入索引、业务关系图及数据库设置均留在本地。
+历史服务器验收曾列出 11 个工具。当前本地 stdio 定义为 46 个工具，HTTP MCP 入口注册 16 个 Look 工具。关系否决记录、开发库 Schema 快照、源码索引、动作写入索引、业务关系图及数据库设置均留在本地。

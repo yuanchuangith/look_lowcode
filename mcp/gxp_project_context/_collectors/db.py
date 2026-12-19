@@ -113,8 +113,10 @@ class ReadOnlySession:
         pool: ConnectionPool,
         *,
         timeout_ms: int | None = None,
+        consistent_snapshot: bool = False,
     ):
         self.pool = pool
+        self.consistent_snapshot = consistent_snapshot
         self.timeout_ms = max(
             100,
             min(timeout_ms or pool.config.max_execution_time_ms, 10000),
@@ -127,7 +129,11 @@ class ReadOnlySession:
         try:
             self.cursor = self.connection.cursor()
             self.set_query_timeout(self.timeout_ms)
-            self.cursor.execute("START TRANSACTION READ ONLY")
+            if self.consistent_snapshot:
+                self.cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+                self.cursor.execute("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY")
+            else:
+                self.cursor.execute("START TRANSACTION READ ONLY")
             return self
         except Exception:
             self.pool.discard(self.connection)
@@ -188,8 +194,8 @@ class ReadOnlyDatabase:
         self.pool = ConnectionPool(self.config)
 
     @contextlib.contextmanager
-    def session(self, *, timeout_ms: int | None = None) -> Iterator[ReadOnlySession]:
-        session = ReadOnlySession(self.pool, timeout_ms=timeout_ms)
+    def session(self, *, timeout_ms: int | None = None, consistent_snapshot: bool = False) -> Iterator[ReadOnlySession]:
+        session = ReadOnlySession(self.pool, timeout_ms=timeout_ms, consistent_snapshot=consistent_snapshot)
         with session:
             yield session
 

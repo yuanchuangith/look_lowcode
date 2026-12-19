@@ -820,8 +820,8 @@ LIMIT {max(1, min(max_rows, 100))}
             f"{order_clause} LIMIT {safe_limit + 1}"
         )
         with self.database.session(timeout_ms=5000) as session:
-            rows, _ = session.query(sql, params, max_rows=safe_limit + 1)
-        truncated = len(rows) > safe_limit
+            rows, more = session.query(sql, params, max_rows=safe_limit + 1)
+        truncated = more or len(rows) > safe_limit
         return {
             "table": table,
             "rows": [_row_json(row) for row in rows[:safe_limit]],

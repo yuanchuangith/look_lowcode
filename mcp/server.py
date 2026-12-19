@@ -654,6 +654,64 @@ def evaluate_node_predicate(
     )
 
 
+class DebugBinding(EvidenceBinding, total=False):
+    js_sha256: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+
+
+class DebugAction(TypedDict):
+    identifier: str
+    role: Literal["published", "draft"]
+    purpose: NotRequired[Literal["entry", "public", "page", "upstream"]]
+    expected_binding: NotRequired[DebugBinding]
+
+
+class DebugFilter(TypedDict):
+    field: str
+    value: str | int
+    operator: NotRequired[Literal["eq"]]
+
+
+class DebugRelated(TypedDict):
+    table: str
+    columns: list[str]
+    source_columns: list[str]
+    target_columns: list[str]
+    organization_field: str
+
+
+class DebugSample(TypedDict):
+    table: str
+    columns: list[str]
+    filters: list[DebugFilter]
+    organization_field: str
+    organization_value: str | int
+    related: NotRequired[list[DebugRelated]]
+
+
+def export_debug_snapshot(
+    transfer_ticket: str,
+    actions: list[DebugAction],
+    samples: list[DebugSample] | None = None,
+    platform_is_publish: bool | None = None,
+) -> dict[str, Any]:
+    """Transfer exact active action copies and optional scoped development samples to local Debug.
+
+    Use a one-time Look ticket, explicit roles and only confirmed organization/business keys.
+    At most three roots per sample; collect related rows by explicit key mapping. Public calls
+    follow actual compiled roles or an explicit public selection. No rows or code in the receipt.
+    """
+    from gxp_core.debug_transfer import send_snapshot
+    from gxp_core.debug_snapshot import load_debug_snapshot
+
+    result = send_snapshot(transfer_ticket, "look", lambda: load_debug_snapshot(
+        actions, samples or (), platform_is_publish=platform_is_publish))
+    return {"transferred":True, "complete":result["complete"],
+            "actions":[{key:item[key] for key in ("ref_id", "design_id", "role", "purpose")}
+                       for item in result["actions"]],
+            "sample_counts":{name:len(spec["rows"]) for name,spec in result["tables"].items()},
+            "gaps":result["gaps"][:20], "gap_count":len(result["gaps"]), "runtime_verified":False}
+
+
 def readonly_sql(
     reason: str,
     sql: str,
@@ -792,6 +850,7 @@ def create_mcp(
     if include_local_handoff:
         for tool in LOCAL_HANDOFF_TOOLS:
             app.tool()(traced_tool(tool))
+        app.tool()(traced_tool(export_debug_snapshot))
     if include_local_settings:
         for tool in LOCAL_SETTINGS_TOOLS:
             app.tool()(traced_tool(tool))
