@@ -16,7 +16,7 @@ from .canvas_batch import batch_version_drift, inspect_action_batch, validate_ba
 from .canvas_evidence import scoped_csharp
 from .diagnostic_output import diagnostic_page, filter_summary, exception_summary
 from .canvas_match_page import action_match_page
-from .diagnostic_cache import diagnostic_snapshot
+from .diagnostic_cache import cached_control_flow, diagnostic_snapshot
 from .call_flow import expand_calls
 from .path_comparison import compare_paths, validate_expected_paths
 from .business_logic_graph import BusinessLogicGraphError, GraphValidationError
@@ -729,6 +729,7 @@ class GxpReadonlyService:
         return action_match_page(result, design=design, request=request, max_nodes=safe_max_nodes,
                                  max_output_bytes=max_output_bytes, match_cursor=match_cursor)
 
+    @cached_control_flow
     def inspect_control_flow(
         self,
         identifier: str,
@@ -796,6 +797,11 @@ class GxpReadonlyService:
             selection = self.inspector.control_flow.resolve_scope(
                 design["data_json"], group=group, node_key=node_key, start=start, end=end, scope=scope,
             )
+        if follow_calls and include_relations and selection:
+            for selected in selection["selected_groups"]:
+                selected["_node_facts"] = {}
+        if expected_paths is not None:
+            selection["scenario_traces"] = {}
         flow = self.inspector.inspect_control_flow(
             design["data_json"],
             selection=selection,

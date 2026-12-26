@@ -75,4 +75,9 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as exc:
+        from gxp_core.incidents import process_error
+        process_error("mcp_http", exc)
+        raise

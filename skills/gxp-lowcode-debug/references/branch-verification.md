@@ -25,7 +25,12 @@
 }
 ```
 
-示例中 `eligible` 仅指份数判断。用真实 Key 和已确认规则替换示例；每个场景最多 30 个检查点。输入是各条件求值时的值，不是自动执行查询或调用得到的结果。若同名变量在不同位置取值不同，不能用同一个假定值解释两处判断。循环次数、锁内状态、异常处理和真实并发另取运行证据。
+示例中 `eligible` 仅指份数判断。用真实 Key 和已确认规则替换示例；每个场景最多 30 个检查点。输入是各组独立的场景起点。分组内按画布顺序更新可确定的值。调用结果只有在此前未读写该接收变量时，才可用给定值作为首次调用后的观察假设（`provided_call_observation`）；此前已使用过、查询结果或动态代码无法推断时，不沿用旧值。循环次数、锁内状态、异常处理和真实并发另取运行证据。
+
+例：起点 `state="draft"`，首次新增后赋值 `state="done"`，后面的草稿判断便不应再次命中。按以下证据定位：
+
+- 先看 `scenario_matrix` 的 `statically_reachable_nodes`、`statically_excluded_nodes`、`statically_unresolved_nodes`。后两项的 `cause` 标出控制节点。条件为真不代表前面的退出允许执行；未求值的条件看 `evaluation.skipped`。
+- 从 `first_difference.value_sources` 或判断的 `evaluation.value_sources` 找到决定该判断的赋值。查 `variable_changes` 的 `target`、`path`、`previous_node_key`、`sources` 和 `changed_by`，按赋值时间区分同名变量。`known` 是能否推断值，`effective` 是在本次分析结束时该次赋值是否仍有效，`null` 表示未决。局部范围会考虑前面影响本段的步骤，但不保证片段之后没有覆盖。
 
 - `true/false` 检查对应 IF 分支是否选中或普通节点是否在该静态路径上；`"last_write"` 检查指定 `SetVariableValue` 是否是本组同一目标最后一处直接赋值，不代表字段值正确、数据库已写入或其他事件没有覆盖。
 - 读取 `path_comparison.cases`。按画布顺序遇到的第一个未决检查点返回 `incomplete`，先补 `unresolved_at` 所需证据。出现 `diverged` 时，核对 `last_match`、`first_difference.at` 和受影响的 `checkpoint`。前一个条件已命中、提前退出、后续覆盖都可能使目标与预期不符。若开启 `follow_calls`，`return_candidates` 只提供声明和接收变量的静态线索。

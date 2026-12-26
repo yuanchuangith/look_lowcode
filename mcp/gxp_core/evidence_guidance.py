@@ -59,6 +59,8 @@ def control_flow_evidence(flow, runtime_copy):
                                       "node_key": branch["branch"]["node_key"]})
     if unresolved:
         gaps.append(("scenario_inputs_unresolved", "static_path"))
+    if any(case.get("statically_unresolved_nodes") for case in flow["scenario_matrix"]):
+        gaps.append(("execution_scope_unresolved", "static_path"))
     if any(row["status"] == "incomplete" for row in flow.get("path_comparison", {}).get("cases", [])):
         gaps.append(("checkpoint_evidence_unresolved", "first_static_difference"))
     return {**evidence_scope("selected_static_control_flow", gaps, facts),

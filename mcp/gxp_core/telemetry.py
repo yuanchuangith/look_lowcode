@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import wraps
 from .evidence_guidance import guidance
+from .incidents import activity_stage, watch_operation
 
 _ACTIVE = ContextVar("gxp_performance_trace", default=None)
 _TAGS = {"cache_hit", "cold", "count", "operation_count", "reference_count", "process_id", "slot_wait_ms", "error_code"}
@@ -41,7 +42,8 @@ def _append(name, elapsed, tags):
 def stage(name, **tags):
     started = time.perf_counter()
     try:
-        yield tags
+        with activity_stage(name):
+            yield tags
     except Exception as exc:
         tags["error_code"] = getattr(exc, "code", type(exc).__name__)
         raise
@@ -66,7 +68,11 @@ def traced_tool(function):
         token = _ACTIVE.set(trace)
         started = time.perf_counter()
         try:
-            result = function(*args, **kwargs)
+            with watch_operation(function.__name__, trace["trace_id"]) as activity:
+                result = function(*args, **kwargs)
+                if isinstance(result, dict) and (result.get("error") or result.get("error_code")
+                        or result.get("ok") is False):
+                    activity.emit("returned_error")
         except Exception as exc:
             details = getattr(exc, "details", {})
             details = details if isinstance(details, dict) else {}

@@ -3,8 +3,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from .canvas import node_facts
-from .canvas_references import expression_variable_accesses, parameter_code, select_groups, variable_access
+from .canvas import control_node_facts
+from .canvas_references import called_identity, expression_variable_accesses, parameter_code, select_groups, variable_access
 from gxp_project_context.action_steps import STEP_LIMIT, entry_keys, measure, project
 
 
@@ -93,6 +93,7 @@ def expand_calls(repository, inspector, root_design: dict[str, Any], *, group: s
     designs = {}
     loaded = {}
     public_refs = {}
+    resolved = set()
     visited = set()
     limits = set()
 
@@ -161,6 +162,25 @@ def expand_calls(repository, inspector, root_design: dict[str, Any], *, group: s
             control = inspector.control_flow.analyze_group(selected_group)
         indices = range(control["node_count"]) if selected_indices is None else sorted(selected_indices)
         outputs = _Parameters(selected_group, "outputParams")
+        # Preload only the exact, bounded public selectors in this entry. The repository
+        # keeps all matches (including ambiguity and misses); bodies remain demand-loaded.
+        if control["structure_status"] == "valid" and depth < max_depth and len(loaded) < max_actions:
+            batch = {}
+            for index in indices[:max(0, max_nodes - len(nodes))]:
+                raw = control["nodes"][index]
+                if raw.get("elementKey") != "CallPublicAction":
+                    continue
+                inputs = (raw.get("paramsValue") or {}).get("inputParams") or {}
+                target = inputs.get("actionName")
+                if isinstance(target, dict):
+                    value = called_identity(target, "CallPublicAction")["target_action_identifier"]
+                    if value and value not in resolved:
+                        batch[value] = None
+                if len(batch) >= max_actions - len(loaded):
+                    break
+            if len(batch) > 1:
+                repository.resolve_actions(list(batch))
+                resolved.update(batch)
         for index in indices:
             if control["structure_status"] != "valid":
                 unresolved.append({"scope": scope, "reason": "invalid_control_structure"})
@@ -173,7 +193,7 @@ def expand_calls(repository, inspector, root_design: dict[str, Any], *, group: s
                             canvas_line=index + 1, design=design_key):
                 return
             branch = flow["enclosing_path"]
-            facts = node_facts(raw, runtime=control["action_type"])
+            facts = control_node_facts(control, index)
             if raw.get("elementKey") == "CustomCode":
                 unresolved.append({"via": location, "reason": "dynamic_code_effects_unresolved"})
             observed_references = set()
@@ -242,6 +262,7 @@ def expand_calls(repository, inspector, root_design: dict[str, Any], *, group: s
             if called["kind"] == "public":
                 target_identifier = called.get("target_action_identifier")
                 matches = repository.resolve_action(target_identifier) if target_identifier else []
+                resolved.add(target_identifier)
                 if len(matches) != 1 or matches[0].get("action_type", "public") != "public":
                     unresolved.append({"via": location, "reason": "ambiguous_or_dynamic_public_target"})
                     continue

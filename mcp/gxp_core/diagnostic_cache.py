@@ -15,6 +15,7 @@ from collections import OrderedDict
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass
+from functools import wraps
 from datetime import date, datetime
 
 
@@ -154,7 +155,7 @@ def record_reads(repository):
 class DiagnosticSnapshot:
     records: list
     envelope: dict
-    fingerprint: str
+    fingerprint: str | None
     manifest: ReadManifest
     serialized_bytes: int
 
@@ -208,7 +209,7 @@ class DiagnosticCache:
 DIAGNOSTIC_CACHE = DiagnosticCache()
 
 
-def diagnostic_snapshot(repository, tool, arguments, build):
+def diagnostic_snapshot(repository, tool, arguments, build, *, paged=True):
     from .diagnostic_output import _json as identity_json
     key = cache_key(repository, tool, arguments)
     if key is None:
@@ -226,10 +227,39 @@ def diagnostic_snapshot(repository, tool, arguments, build):
         DIAGNOSTIC_CACHE.discard(key)
     with record_reads(repository) as manifest:
         records, envelope, identity = build()
-    encoded = identity_json(identity).encode("utf-8")
-    fingerprint = hashlib.sha256(encoded).hexdigest()
+    encoded = (identity_json(identity) if paged else identity).encode("utf-8")
+    fingerprint = hashlib.sha256(encoded).hexdigest() if paged else None
     # Include manifest storage in the serialized accounting. No timing/cache data
     # enters the identity, so v1/v2 cursors survive a cache miss or eviction.
     proof_bytes = len(_json([proof.__dict__ for proof in manifest.proofs]).encode("utf-8"))
     DIAGNOSTIC_CACHE.put(key, DiagnosticSnapshot(records, envelope, fingerprint, manifest, len(encoded) + proof_bytes))
     return records, envelope, None, fingerprint
+
+
+def cached_control_flow(inspect):
+    """Replay the complete read manifest; never serve stale or cross-project paths."""
+    @wraps(inspect)
+    def run(self, identifier, **options):
+        scenarios = options.get("scenarios")
+        repository = self.repository
+        # A request already using memoized selectors cannot record their original SQL.
+        if not scenarios or getattr(repository, "_action_cache", None) or not hasattr(repository, "database"):
+            return inspect(self, identifier, **options)
+        # Scenario order is observable even though the cache key sorts JSON object keys.
+        order = list(scenarios) if isinstance(scenarios, dict) else None
+        arguments = (self._scope(), identifier, options, order)
+
+        fresh = None
+
+        def build():
+            nonlocal fresh
+            fresh = inspect(self, identifier, **options)
+            # Store only the bounded projection. It cannot retain references to caller
+            # inputs, and a caller editing their response cannot poison a later hit.
+            encoded = json.dumps(fresh, ensure_ascii=False, separators=(",", ":"))
+            return [], {"json": encoded}, encoded
+
+        _, envelope, _, _ = diagnostic_snapshot(repository, "inspect_control_flow", arguments, build, paged=False)
+        return fresh if fresh is not None else json.loads(envelope["json"])
+
+    return run

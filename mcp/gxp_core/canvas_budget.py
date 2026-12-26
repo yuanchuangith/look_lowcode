@@ -18,6 +18,29 @@ def payload_size(value: Any) -> int:
     return len(json.dumps(value, ensure_ascii=False, indent=2).encode("utf-8"))
 
 
+def _indent_bytes(value, indent=0):
+    """Exact json.dumps(indent=2) whitespace beyond separators (',', ': ')."""
+    if not value:
+        return 0
+    if isinstance(value, dict):
+        children = value.values()
+    elif isinstance(value, (list, tuple)):
+        children = value
+    else:
+        return 0
+    size = len(value) * (indent + 3) + indent + 1
+    for child in children:
+        if isinstance(child, (dict, list, tuple)):
+            size += _indent_bytes(child, indent + 2)
+    return size
+
+
+def _fits_canvas(response, limit):
+    # The compact C encoder is a cheap lower bound even for thousand-node flows.
+    size = len(json.dumps(response, ensure_ascii=False, separators=(",", ": ")).encode("utf-8"))
+    return size <= limit and size + _indent_bytes(response) <= limit
+
+
 def batch_parameter_read(identifier, design, nodes, field_evidence=()):
     design_id = design.get("design_id")
     data_sha256 = design.get("data_sha256")
@@ -60,9 +83,9 @@ def batch_parameter_read(identifier, design, nodes, field_evidence=()):
 def canvas_payload(result: dict[str, Any], limit: int, *, identifier: str, tool: str,
                    allow_current_batch: bool = False) -> dict[str, Any]:
     response_limit(limit)
-    if payload_size(result) <= limit:
+    if _fits_canvas(result, limit):
         return result
-    bounded = bounded_payload(result, max(4096, limit // 2))
+    bounded = bounded_payload(result, max(4096, limit // 2), already_oversized=True)
     envelope = {key: result[key] for key in ("action", "design", "evidence_binding", "version_semantics", "structure_status", "group_resolution", "generated_csharp_scope", "reference_coverage") if key in result}
     if payload_size(envelope) < limit // 3:
         bounded.update(envelope)

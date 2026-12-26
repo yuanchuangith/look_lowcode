@@ -239,13 +239,13 @@ def _equal(left: Any, right: Any, runtime: str) -> bool | None:
 
 
 def evaluate_condition_ast(
-    ast: dict[str, Any] | None, inputs: dict[str, Any]
+    ast: dict[str, Any] | None, inputs: dict[str, Any], *, resolver=_resolve_operand
 ) -> dict[str, Any]:
     """Evaluate supported, side-effect-free predicates with three-state logic."""
     if not ast:
         return {"result": "unknown", "unresolved_inputs": []}
     if ast.get("type") == "condition_group":
-        evaluations = [evaluate_condition_ast(child, inputs) for child in ast.get("children", [])]
+        evaluations = [evaluate_condition_ast(child, inputs, resolver=resolver) for child in ast.get("children", [])]
         values = [item["result"] for item in evaluations]
         logic = str(ast.get("logic", "AND")).upper()
         if not values:
@@ -267,8 +267,8 @@ def evaluate_condition_ast(
                 )
             ),
         }
-    left_ok, left, left_source = _resolve_operand(ast.get("left") or {}, inputs)
-    right_ok, right, right_source = _resolve_operand(ast.get("right") or {}, inputs)
+    left_ok, left, left_source = resolver(ast.get("left") or {}, inputs)
+    right_ok, right, right_source = resolver(ast.get("right") or {}, inputs)
     operator = str(ast.get("operator", ""))
     runtime = ast.get("runtime", "unknown")
     aliases = {"=": "equal", "==": "equal", "!=": "notequal", "<>": "notequal",
@@ -601,6 +601,17 @@ def node_facts(node: dict[str, Any], *, runtime: str = "unknown") -> dict[str, A
         facts["service_symbols"] = list(dict.fromkeys(service_symbols))[:8]
     facts["references"] = node_references(node)
     return {key: value for key, value in facts.items() if value not in (None, "", [], {})}
+
+
+def control_node_facts(control, index):
+    """Graphs and call expansion share only the current request's node facts."""
+    cache = control.get("_node_facts")
+    if cache is not None and index in cache:
+        return cache[index]
+    facts = node_facts(control["nodes"][index], runtime=control["action_type"])
+    if cache is not None:
+        cache[index] = facts
+    return facts
 
 
 def _node_ref(index: int, node: dict[str, Any]) -> dict[str, Any]:
@@ -1020,112 +1031,6 @@ class ControlFlowAnalyzer:
             raise ValueError("each scenario value must be an input object")
         return items
 
-    def _evaluate_scenarios(
-        self,
-        groups: list[dict[str, Any]],
-        scenarios: Any,
-        selected: dict[str, set[int]] | None = None,
-    ) -> list[dict[str, Any]]:
-        result = []
-        for name, inputs in self._scenario_items(scenarios):
-            block_results = []
-            reachable: list[dict[str, Any]] = []
-            unresolved: list[str] = []
-            for group in groups:
-                nodes = group["nodes"]
-                active_branch_results: dict[str, str] = {}
-                for block in group["blocks"]:
-                    selected_indices = (selected or {}).get(group["group_key"])
-                    block_end = block["span"].get("end")
-                    block_end = int(block_end) if block_end is not None else len(nodes) - 1
-                    if selected_indices is not None and (
-                        int(block["span"]["start"]) not in selected_indices
-                        or block_end not in selected_indices
-                    ):
-                        continue
-                    if block["family"] not in {"if", "loop"}:
-                        continue
-                    root_index = int(block["root"]["internal_index"])
-                    ancestor_path = group["node_control_flow"][root_index].get("enclosing_path", [])
-                    ancestor_states = [
-                        active_branch_results.get(str(key), "unknown") for key in ancestor_path
-                    ]
-                    block_activation = (
-                        "false"
-                        if "false" in ancestor_states
-                        else "unknown"
-                        if "unknown" in ancestor_states
-                        else "true"
-                    )
-                    prior_no_match = "true"
-                    branch_results = []
-                    for branch in block["branches"]:
-                        ast = branch.get("condition_ast")
-                        if branch.get("role") == "else":
-                            branch_result = prior_no_match
-                            evaluation = {"result": branch_result, "unresolved_inputs": []}
-                        else:
-                            evaluation = evaluate_condition_ast(ast, inputs)
-                            condition_result = evaluation["result"]
-                            if prior_no_match == "false" or condition_result == "false":
-                                branch_result = "false"
-                            elif prior_no_match == "true":
-                                branch_result = condition_result
-                            else:
-                                branch_result = "unknown"
-                            if prior_no_match == "true":
-                                prior_no_match = (
-                                    "false" if condition_result == "true" else "true" if condition_result == "false" else "unknown"
-                                )
-                            elif prior_no_match == "unknown" and condition_result == "true":
-                                prior_no_match = "false"
-                        if block_activation == "false":
-                            branch_result = "false"
-                        elif block_activation == "unknown" and branch_result == "true":
-                            branch_result = "unknown"
-                        active_branch_results[str(branch.get("node_key", ""))] = branch_result
-                        unresolved.extend(evaluation.get("unresolved_inputs", []))
-                        branch_results.append(
-                            {
-                                "branch": {key: branch.get(key) for key in ("node_key", "canvas_line", "role")},
-                                "condition": branch.get("condition", ""),
-                                "result": branch_result,
-                                "evaluation": evaluation,
-                            }
-                        )
-                        if branch_result == "true":
-                            start = max(0, int(branch.get("body_start", 0)))
-                            end = int(branch.get("body_end", start - 1))
-                            branch_key = str(branch.get("node_key", ""))
-                            reachable.extend(
-                                _node_ref(index, nodes[index])
-                                for index in range(start, end + 1)
-                                if (group["node_control_flow"][index].get("enclosing_path") or [None])[-1]
-                                == branch_key
-                            )
-                    hits = [item["branch"] for item in branch_results if item["result"] == "true"]
-                    block_results.append(
-                        {
-                            "group_key": group["group_key"],
-                            "block_id": block["block_id"],
-                            "family": block["family"],
-                            "branches": branch_results,
-                            "hit_branch": hits[0] if len(hits) == 1 else None,
-                            "path_result": "resolved" if len(hits) == 1 else "unknown",
-                        }
-                    )
-            result.append(
-                {
-                    "name": name,
-                    "inputs": inputs,
-                    "blocks": block_results,
-                    "unresolved_inputs": list(dict.fromkeys(unresolved)),
-                    "statically_reachable_nodes": reachable,
-                    "execution_claim": "static_three_state_evaluation_only",
-                }
-            )
-        return result
-
     def _tree_text(self, groups: list[dict[str, Any]], selected: dict[str, set[int]]) -> str:
         lines: list[str] = []
         for group in groups:
@@ -1271,7 +1176,7 @@ class ControlFlowAnalyzer:
                 for index, canvas_id in canvas_ids.items():
                     node = group["nodes"][index]
                     element = str(node.get("elementKey", ""))
-                    facts = node_facts(node, runtime=group["action_type"])
+                    facts = control_node_facts(group, index)
                     binding = facts.get("event_binding")
                     if binding and binding.get("target_group_key"):
                         key = binding["target_group_key"]
@@ -1466,6 +1371,8 @@ class ControlFlowAnalyzer:
         max_edges: int = 240,
         selection: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        from .scenario_flow import evaluate_scenarios
+
         max_nodes = max(1, min(int(max_nodes), 300))
         max_edges = max(1, min(int(max_edges), 600))
         if selection is None:
@@ -1534,7 +1441,8 @@ class ControlFlowAnalyzer:
             ],
             "graph": graph,
             "views": views,
-            "scenario_matrix": self._evaluate_scenarios(selected_groups, scenarios, selected),
+            "scenario_matrix": evaluate_scenarios(selected_groups, self._scenario_items(scenarios), selected,
+                                                    selection.get("scenario_traces")),
             "warnings": [warning for item in groups for warning in item["warnings"]] + scope_warnings + ([{
                 "code": "scope_required",
                 "severity": "info",

@@ -9,12 +9,12 @@ PRIORITY_FIELDS = ("status", "errors", "error", "unresolved", "contract_status",
                    "next_read", "evidence_gaps", "fallback", "coverage_status")
 
 
-def bounded_payload(result: dict[str, Any], limit: int) -> dict[str, Any]:
+def bounded_payload(result: dict[str, Any], limit: int, *, already_oversized: bool = False) -> dict[str, Any]:
     def encoded_size(value):
         return len(json.dumps(value, ensure_ascii=False, indent=2).encode("utf-8"))
 
     try:
-        if encoded_size(result) <= limit:
+        if not already_oversized and encoded_size(result) <= limit:
             return result
     except (RecursionError, ValueError):
         pass

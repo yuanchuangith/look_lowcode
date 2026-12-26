@@ -426,7 +426,10 @@ def inspect_control_flow(
     A branch excluded by supplied inputs is a static fact, not runtime evidence.
     For one complete group, expected_paths maps scenario names to node keys:
     true/false checks path selection; "last_write" checks a final direct assignment.
-    path_comparison locates the first mismatch among these confirmed checkpoints.
+    scenario_matrix tracks ordered variable_changes, statically reachable, excluded and
+    unresolved statements. Read path_comparison for the first mismatch and value_sources.
+    Inputs seed the selected group; direct writes supersede those inputs. Never interpret
+    a static result as an actual return, committed record, or successful runtime test.
     """
     with request_context():
         return service().inspect_control_flow(
@@ -879,4 +882,9 @@ mcp = create_mcp()
 
 
 if __name__ == "__main__":
-    mcp.run(transport="stdio")
+    try:
+        mcp.run(transport="stdio")
+    except Exception as exc:
+        from gxp_core.incidents import process_error
+        process_error("mcp_stdio", exc)
+        raise

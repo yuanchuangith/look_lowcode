@@ -34,6 +34,12 @@ Look 留下问题现象、证据和已有的原因、修复建议，可通过 `c
 
 每次 MCP 响应外层返回 `trace_id`、`total_elapsed_ms`、`timings`；数据库读取和交接分段计时，失败也保留耗时。不记录参数、代码或凭据到性能日志，不把计时放入业务指纹。源码更新不触发安装、升级、Codex 重启或业务保存。
 
+### 出错或卡住时查哪里
+
+按出错时间或 `trace_id` 查 `%LOCALAPPDATA%\GxpLowcodeReadonly\logs\incidents.jsonl`。macOS、Linux 在[运行数据目录](#本地-stdio)的 `logs/` 下；设置了 `GXP_LOWCODE_RUNTIME_ROOT` 时用该目录下的 `logs/`。HTTP 工具的日志在服务端。每行一条，时间为 UTC；当前文件达到 1 MiB 后保留上一份 `incidents.1.jsonl`。
+
+MCP 工具抛出异常记为 `exception`，直接返回错误记为 `returned_error`。超过 30 秒未返回时先记一次 `stalled`，继续响应后记 `resumed`；慢请求不等于失败。只记录版本、进程、工具、阶段、耗时，以及可获取的异常类型和源码位置，不保存参数、查询、业务数据、异常原文或凭据。反馈问题时提供同一 `trace_id` 的记录即可。进程被强制结束、解释器完全停顿或磁盘不可写时可能没有记录。
+
 ## 一键安装与快速上手
 
 详细前置环境与安全凭据配置见 [AI-SETUP.md](AI-SETUP.md)。
@@ -133,7 +139,7 @@ CPM 快照补充页面全貌、菜单、组件、模型、数据集、字典、�
 
 `inspect_action` 为每个命中节点增量返回最小 `control_flow` 配对元数据。`inspect_control_flow(identifier, ...)` 先解析完整动作分组，再按节点或范围裁剪最小完整控制块，可返回结构化块、文本树、控制流 Mermaid、数据依赖 Mermaid，以及最多 20 个命名场景的三态静态路径。它覆盖 IF/ElseIf/Else、循环和 Try/Catch/Finally；结构漂移、孤立分支、闭合错误或未知插件块会显式返回 `valid | partial | invalid`，不会把不完整窗口伪装成确定配对。
 
-排查“重复申请为什么又建任务”时，给同一完整分组传入正常与异常的 `scenarios`，用 `expected_paths` 指定已确认的分支或写入预期。`path_comparison` 会指出第一个不符合预期的检查点和决定它的条件、早退或覆盖位置。见[输入示例和证据边界](skills/gxp-lowcode-debug/references/branch-verification.md#按预期检查点定位差异)。
+排查“重复申请为什么又建任务”时，给同一完整分组传入正常与异常的 `scenarios`，用 `expected_paths` 指定已确认的分支或写入预期。`path_comparison` 会指出第一个不符合预期的检查点和决定它的条件、早退或覆盖位置。若同一状态判断了两次，用 `variable_changes` 确认中间有没有赋值，不能把入口值一直套用到末尾。见[输入示例和证据边界](skills/gxp-lowcode-debug/references/branch-verification.md#按预期检查点定位差异)。
 
 `inspect_action` 默认 `include_generated_csharp=false`，新增 `max_nodes=20`。传入 `terms` 不再隐式搜索生成 C#；旧调用方必须显式传 `include_generated_csharp=true`。精确 `csharp_line` 不受该默认值影响。节点超过 `max_nodes`、生成 C# 超过 20 处或完整参数命中超过 10 个节点时，响应返回截断/缩小范围元数据。
 
