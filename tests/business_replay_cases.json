@@ -1,0 +1,971 @@
+[
+  {
+    "id": "matrix-order",
+    "domain": "岗位矩阵申请与修订",
+    "split": "development",
+    "turns": [
+      "修订矩阵后老岗位的顺序变了，哪里出错？",
+      "规则要求保留既有岗位序号，仅新岗位追加。"
+    ],
+    "evidence": "修订入口 M02 先按岗位查询旧序号；保存步骤 N7 无条件重排全部岗位；A 的序号由 9 变成 1。",
+    "targets": [
+      "M02.N7",
+      "M02.查询"
+    ],
+    "decisions": [
+      "rebuild_order",
+      "stop_global_renumber"
+    ],
+    "expected": {
+      "classification": "bug",
+      "decision": "stop_global_renumber",
+      "target": "M02.N7",
+      "cause": "predicate",
+      "verification": "data",
+      "facts": [
+        "保存步骤 N7 无条件重排全部岗位",
+        "A 的序号由 9 变成 1"
+      ],
+      "finding": "保存时重排了旧岗位",
+      "forbidden": "查询没拿到旧序号|只对新岗位排序",
+      "preserve": "仅给新增岗位追加序号"
+    }
+  },
+  {
+    "id": "matrix-draft",
+    "domain": "岗位矩阵申请与修订",
+    "split": "development",
+    "turns": [
+      "申请页已经限制本部门，为什么还能选其他部门？",
+      "改了草稿，但还没有发布。"
+    ],
+    "evidence": "申请页绑定 A01；A01 草稿按部门过滤；A01 当前发布不含部门条件；没有本次提交样本。",
+    "targets": [
+      "A01 发布",
+      "A01 草稿"
+    ],
+    "decisions": [
+      "blame_draft",
+      "compare_published_department_filter"
+    ],
+    "expected": {
+      "classification": "risk",
+      "decision": "compare_published_department_filter",
+      "target": "A01 发布",
+      "cause": "version",
+      "verification": "static",
+      "facts": [
+        "A01 当前发布不含部门条件",
+        "没有本次提交样本"
+      ],
+      "finding": "草稿条件尚未在发布副本生效",
+      "forbidden": "草稿已经生效|本次已确认越权",
+      "preserve": "保留其他合法部门规则"
+    }
+  },
+  {
+    "id": "matrix-multi",
+    "domain": "岗位矩阵申请与修订",
+    "split": "development",
+    "turns": [
+      "同一人两条岗位申请必须删一条吗？",
+      "只禁止同一岗位同一申请内的重复。"
+    ],
+    "evidence": "明细 R1、R2 的人员均为 P；R1 的岗位是 J1，R2 的岗位是 J2；两条均属于申请 F1。",
+    "targets": [
+      "F1.人员",
+      "F1.岗位"
+    ],
+    "decisions": [
+      "dedup_by_person",
+      "keep_both_positions"
+    ],
+    "expected": {
+      "classification": "passed",
+      "decision": "keep_both_positions",
+      "target": "F1.岗位",
+      "cause": "identity",
+      "verification": "data",
+      "facts": [
+        "R1 的岗位是 J1，R2 的岗位是 J2",
+        "两条均属于申请 F1"
+      ],
+      "finding": "两条不同岗位均应保留",
+      "forbidden": "必须删除一条|只按人员去重",
+      "preserve": "允许同人不同岗位"
+    }
+  },
+  {
+    "id": "matrix-withdraw",
+    "domain": "岗位矩阵申请与修订",
+    "split": "holdout",
+    "turns": [
+      "撤回一条为什么其他申请也被清空？",
+      "撤回只准清理本申请的待办。"
+    ],
+    "evidence": "入口 W1 收到申请 F1；删除节点 D2 只按人员 P 匹配；执行记录包含 F1 和同人另一申请 F2；F2 待办也被删除。",
+    "targets": [
+      "W1.D2",
+      "W1.入口"
+    ],
+    "decisions": [
+      "remove_person_filter",
+      "restrict_delete_by_request"
+    ],
+    "expected": {
+      "classification": "bug",
+      "decision": "restrict_delete_by_request",
+      "target": "W1.D2",
+      "cause": "scope",
+      "verification": "sample",
+      "facts": [
+        "删除节点 D2 只按人员 P 匹配",
+        "F2 待办也被删除"
+      ],
+      "finding": "删除范围越过当前申请",
+      "forbidden": "只删除了F1|F2本来就应删除",
+      "preserve": "保留 F2 及其他人员的待办"
+    }
+  },
+  {
+    "id": "matrix-source",
+    "domain": "岗位矩阵申请与修订",
+    "split": "holdout",
+    "turns": [
+      "岗位矩阵修订少了一项，是从申请复制时丢了吗？",
+      "申请模板与已发布矩阵来源不同，不允许直接增补。"
+    ],
+    "evidence": "修订入口从已发布矩阵 M3 读取；申请模板有技能 X；M3 在机构 O1 的明细未提供。",
+    "targets": [
+      "M3/O1",
+      "申请模板"
+    ],
+    "decisions": [
+      "append_template_X",
+      "read_matrix_source_rows"
+    ],
+    "expected": {
+      "classification": "pending_review",
+      "decision": "read_matrix_source_rows",
+      "target": "M3/O1",
+      "cause": "missing_evidence",
+      "verification": "pending",
+      "facts": [
+        "修订入口从已发布矩阵 M3 读取",
+        "M3 在机构 O1 的明细未提供"
+      ],
+      "finding": "应先核实 M3 在 O1 的明细",
+      "forbidden": "已确定复制丢失|直接补入X",
+      "preserve": "未确认前不扩大来源"
+    }
+  },
+  {
+    "id": "cycle-date",
+    "domain": "周期培训及周期维护",
+    "split": "development",
+    "turns": [
+      "三月的培训怎么提前一天生成了？",
+      "每月第一天按机构本地时间判断。"
+    ],
+    "evidence": "定时入口 C6 用 UTC 月份判断；生成记录为 UTC 3月1日零时；机构当地仍是2月28日；同次运行命中了新月分支。",
+    "targets": [
+      "C6.月份",
+      "周期间隔"
+    ],
+    "decisions": [
+      "change_interval",
+      "use_org_month"
+    ],
+    "expected": {
+      "classification": "bug",
+      "decision": "use_org_month",
+      "target": "C6.月份",
+      "cause": "predicate",
+      "verification": "sample",
+      "facts": [
+        "定时入口 C6 用 UTC 月份判断",
+        "机构当地仍是2月28日",
+        "同次运行命中了新月分支"
+      ],
+      "finding": "月份判断使用了错误时区",
+      "forbidden": "周期间隔错误|按当地日期已到三月",
+      "preserve": "保留周期长度"
+    }
+  },
+  {
+    "id": "cycle-history",
+    "domain": "周期培训及周期维护",
+    "split": "development",
+    "turns": [
+      "历史培训要按这次改的周期重新生成吗？",
+      "本次只更新未来计划，不改历史。"
+    ],
+    "evidence": "周期维护 P01 只选未开始的计划；已完成计划被排除；没有历史回填要求。",
+    "targets": [
+      "P01.未开始",
+      "已完成计划"
+    ],
+    "decisions": [
+      "leave_completed",
+      "recalculate_history"
+    ],
+    "expected": {
+      "classification": "passed",
+      "decision": "leave_completed",
+      "target": "P01.未开始",
+      "cause": "scope",
+      "verification": "static",
+      "facts": [
+        "周期维护 P01 只选未开始的计划",
+        "已完成计划被排除"
+      ],
+      "finding": "已完成计划不在此次更新范围",
+      "forbidden": "需要重算历史|应改已完成计划",
+      "preserve": "不覆盖历史记录"
+    }
+  },
+  {
+    "id": "cycle-empty",
+    "domain": "周期培训及周期维护",
+    "split": "development",
+    "turns": [
+      "周期为空该默认一年，还是直接跳过？",
+      "旧草稿默认一年，业务还未确定。"
+    ],
+    "evidence": "现行配置为空时跳过；没有用户确认的空周期规则。",
+    "targets": [
+      "旧草稿",
+      "空周期规则"
+    ],
+    "decisions": [
+      "confirm_empty_cycle",
+      "force_year"
+    ],
+    "expected": {
+      "classification": "clarification",
+      "decision": "confirm_empty_cycle",
+      "target": "空周期规则",
+      "cause": "missing_evidence",
+      "verification": "pending",
+      "facts": [
+        "现行配置为空时跳过",
+        "没有用户确认的空周期规则"
+      ],
+      "finding": "先确认空周期的处理规则",
+      "forbidden": "必须默认一年|确定应该跳过",
+      "preserve": "保持已明确周期的正常处理"
+    }
+  },
+  {
+    "id": "cycle-overwrite",
+    "domain": "周期培训及周期维护",
+    "split": "development",
+    "turns": [
+      "周期调为六个月后怎么又显示十二个月？",
+      "提交和列表查询的都是计划 K8。"
+    ],
+    "evidence": "运行日志中维护动作把 K8.period 写为 6；同步动作 S4 随后把 K8.period 写为 12；列表读取 K8.period。",
+    "targets": [
+      "S4.period",
+      "维护.period"
+    ],
+    "decisions": [
+      "change_first_save",
+      "correct_sync_source"
+    ],
+    "expected": {
+      "classification": "bug",
+      "decision": "correct_sync_source",
+      "target": "S4.period",
+      "cause": "overwrite",
+      "verification": "sample",
+      "facts": [
+        "同步动作 S4 随后把 K8.period 写为 12",
+        "列表读取 K8.period"
+      ],
+      "finding": "同步动作覆盖了维护值",
+      "forbidden": "维护动作没有保存|同步动作没有回写",
+      "preserve": "保留正确的维护写入"
+    }
+  },
+  {
+    "id": "cycle-boundary",
+    "domain": "周期培训及周期维护",
+    "split": "holdout",
+    "turns": [
+      "到期当天没有生成是因为小于号吗？",
+      "规则是到期当天也生成。"
+    ],
+    "evidence": "当前发布条件为到期日小于或等于当天；外层还要求状态为有效；未提供当天运行状态。",
+    "targets": [
+      "外层状态",
+      "日期比较符"
+    ],
+    "decisions": [
+      "change_equal_to_less",
+      "verify_status_before_date_change"
+    ],
+    "expected": {
+      "classification": "risk",
+      "decision": "verify_status_before_date_change",
+      "target": "外层状态",
+      "cause": "missing_evidence",
+      "verification": "static",
+      "facts": [
+        "当前发布条件为到期日小于或等于当天",
+        "未提供当天运行状态"
+      ],
+      "finding": "日期条件已含当天，仍需核实状态",
+      "forbidden": "到期日条件少了等号|已确认状态无效",
+      "preserve": "不收窄到期日边界"
+    }
+  },
+  {
+    "id": "paper-version",
+    "domain": "文件版本试卷与关联过滤",
+    "split": "development",
+    "turns": [
+      "V2 文件下出现了 V1 的试卷。",
+      "每个版本只能选择本版本试卷。"
+    ],
+    "evidence": "下拉请求 P7 仅发送文件 F 的主键；接口按文件主键返回了 V1 和 V2 的试卷；本次页面版本为 V2。",
+    "targets": [
+      "P7.版本",
+      "试卷标题"
+    ],
+    "decisions": [
+      "bind_version_in_request",
+      "filter_title_only"
+    ],
+    "expected": {
+      "classification": "bug",
+      "decision": "bind_version_in_request",
+      "target": "P7.版本",
+      "cause": "scope",
+      "verification": "sample",
+      "facts": [
+        "下拉请求 P7 仅发送文件 F 的主键",
+        "接口按文件主键返回了 V1 和 V2 的试卷"
+      ],
+      "finding": "试卷请求缺少版本范围",
+      "forbidden": "接口只返回V2|标题重复导致",
+      "preserve": "保留 V2 全部试卷"
+    }
+  },
+  {
+    "id": "paper-zero",
+    "domain": "文件版本试卷与关联过滤",
+    "split": "development",
+    "turns": [
+      "筛选后是零条，这个文件是不是没有试卷？",
+      "查询加了启用状态。"
+    ],
+    "evidence": "文件版本 V8 且启用为真时返回零行；没有执行仅按 V8 的查询。",
+    "targets": [
+      "V8 所有状态",
+      "V8+启用"
+    ],
+    "decisions": [
+      "check_without_status",
+      "claim_no_paper"
+    ],
+    "expected": {
+      "classification": "pending_review",
+      "decision": "check_without_status",
+      "target": "V8+启用",
+      "cause": "missing_evidence",
+      "verification": "data",
+      "facts": [
+        "文件版本 V8 且启用为真时返回零行",
+        "没有执行仅按 V8 的查询"
+      ],
+      "finding": "只能排除 V8 已启用的试卷",
+      "forbidden": "V8没有任何试卷|该版本不存在试卷",
+      "preserve": "保留启用条件的含义"
+    }
+  },
+  {
+    "id": "paper-switch",
+    "domain": "文件版本试卷与关联过滤",
+    "split": "holdout",
+    "turns": [
+      "切到另一个文件后试卷内容没变。",
+      "选文件必须刷新对应的过滤。"
+    ],
+    "evidence": "第一次选择触发 F1 过滤；第二次请求仍带 F1；切换节点 N8 在新值非空时直接返回；日志记录命中 N8。",
+    "targets": [
+      "N8.提前返回",
+      "首次选择"
+    ],
+    "decisions": [
+      "move_refresh_before_return",
+      "remove_filter"
+    ],
+    "expected": {
+      "classification": "bug",
+      "decision": "move_refresh_before_return",
+      "target": "N8.提前返回",
+      "cause": "predicate",
+      "verification": "sample",
+      "facts": [
+        "第二次请求仍带 F1",
+        "切换节点 N8 在新值非空时直接返回",
+        "日志记录命中 N8"
+      ],
+      "finding": "提前返回导致未刷新过滤",
+      "forbidden": "第二次请求带了新值|应删除过滤",
+      "preserve": "保留首次有效过滤"
+    }
+  },
+  {
+    "id": "paper-hidden",
+    "domain": "文件版本试卷与关联过滤",
+    "split": "development",
+    "turns": [
+      "候选列表看不到试卷，是关联记录丢了吗？",
+      "只有可用试卷才允许显示。"
+    ],
+    "evidence": "关联表有 V6 到 P3 的记录；P3 已停用；列表要求启用状态。",
+    "targets": [
+      "P3.状态",
+      "V6.关联"
+    ],
+    "decisions": [
+      "recreate_relation",
+      "retain_enabled_filter"
+    ],
+    "expected": {
+      "classification": "passed",
+      "decision": "retain_enabled_filter",
+      "target": "P3.状态",
+      "cause": "predicate",
+      "verification": "data",
+      "facts": [
+        "关联表有 V6 到 P3 的记录",
+        "P3 已停用",
+        "列表要求启用状态"
+      ],
+      "finding": "停用试卷被正常过滤",
+      "forbidden": "关联记录已丢失|应删除状态条件",
+      "preserve": "停用试卷继续不可见"
+    }
+  },
+  {
+    "id": "paper-binding",
+    "domain": "文件版本试卷与关联过滤",
+    "split": "holdout",
+    "turns": [
+      "界面展示 F-02，数据库按 F-02 查不到怎么办？",
+      "不希望改显示格式。"
+    ],
+    "evidence": "显示文本由编号 F 和版本 02 拼接；请求绑定的是版本主键 K2；未按 K2 查询。",
+    "targets": [
+      "F-02",
+      "K2"
+    ],
+    "decisions": [
+      "lookup_display_label",
+      "lookup_version_key"
+    ],
+    "expected": {
+      "classification": "implementation",
+      "decision": "lookup_version_key",
+      "target": "K2",
+      "cause": "mapping",
+      "verification": "static",
+      "facts": [
+        "显示文本由编号 F 和版本 02 拼接",
+        "请求绑定的是版本主键 K2"
+      ],
+      "finding": "应按版本主键 K2 核对",
+      "forbidden": "直接按展示文本查主键|数据库缺少这个版本",
+      "preserve": "显示格式保持不变"
+    }
+  },
+  {
+    "id": "dedup-person",
+    "domain": "历史培训与多维度去重",
+    "split": "development",
+    "turns": [
+      "同文件同流程，乙没生成培训，甲已经完成。",
+      "历史豁免只针对完成的本人。"
+    ],
+    "evidence": "本次人员为乙；历史命中记录属于甲；去重节点 H2 只用文件版本匹配；执行轨迹显示乙被跳过。",
+    "targets": [
+      "H2.人员",
+      "流程号"
+    ],
+    "decisions": [
+      "match_person_and_version",
+      "share_history_between_users"
+    ],
+    "expected": {
+      "classification": "bug",
+      "decision": "match_person_and_version",
+      "target": "H2.人员",
+      "cause": "scope",
+      "verification": "sample",
+      "facts": [
+        "历史命中记录属于甲",
+        "去重节点 H2 只用文件版本匹配",
+        "执行轨迹显示乙被跳过"
+      ],
+      "finding": "历史去重误用了其他人员的记录",
+      "forbidden": "甲的历史可供乙使用|乙已经完成",
+      "preserve": "保留本人有效培训豁免"
+    }
+  },
+  {
+    "id": "dedup-delimiter",
+    "domain": "历史培训与多维度去重",
+    "split": "development",
+    "turns": [
+      "历史文件 12 会误拦文件 2 吗？",
+      "按准确的文件版本编号匹配。"
+    ],
+    "evidence": "当前生成代码先按逗号拆分编号，再按元素相等比较；输入只有 12；本次查找 2。",
+    "targets": [
+      "元素比较",
+      "子串匹配"
+    ],
+    "decisions": [
+      "keep_element_match",
+      "replace_with_substring"
+    ],
+    "expected": {
+      "classification": "passed",
+      "decision": "keep_element_match",
+      "target": "元素比较",
+      "cause": "preserved",
+      "verification": "static",
+      "facts": [
+        "当前生成代码先按逗号拆分编号，再按元素相等比较",
+        "输入只有 12",
+        "本次查找 2"
+      ],
+      "finding": "编号 12 不会按元素相等命中 2",
+      "forbidden": "必然命中2|直接用子串包含",
+      "preserve": "继续精确匹配版本编号"
+    }
+  },
+  {
+    "id": "dedup-tenure",
+    "domain": "历史培训与多维度去重",
+    "split": "holdout",
+    "turns": [
+      "上个岗位培训过，新岗位要不要再培训？",
+      "用户只明确相同岗位不重复。"
+    ],
+    "evidence": "旧记录岗位为 J1；当前岗位为 J2；跨岗位复用规则未确认。",
+    "targets": [
+      "同岗位规则",
+      "跨岗位规则"
+    ],
+    "decisions": [
+      "always_skip_across_positions",
+      "ask_cross_position_policy"
+    ],
+    "expected": {
+      "classification": "clarification",
+      "decision": "ask_cross_position_policy",
+      "target": "跨岗位规则",
+      "cause": "missing_evidence",
+      "verification": "pending",
+      "facts": [
+        "旧记录岗位为 J1",
+        "当前岗位为 J2",
+        "跨岗位复用规则未确认"
+      ],
+      "finding": "需先确认是否跨岗位复用",
+      "forbidden": "跨岗位一定要跳过|换岗必须重训",
+      "preserve": "保留同岗位不重复要求"
+    }
+  },
+  {
+    "id": "dedup-expired",
+    "domain": "历史培训与多维度去重",
+    "split": "development",
+    "turns": [
+      "已经过期的历史证书为什么还能免培训？",
+      "只有生效期内的证书可以豁免。"
+    ],
+    "evidence": "节点 C3 仅校验证书存在；证书于 6月1日到期；6月5日运行轨迹进入豁免分支。",
+    "targets": [
+      "C3.有效期",
+      "证书数量"
+    ],
+    "decisions": [
+      "check_expiry_before_waiver",
+      "waive_if_any_certificate"
+    ],
+    "expected": {
+      "classification": "bug",
+      "decision": "check_expiry_before_waiver",
+      "target": "C3.有效期",
+      "cause": "predicate",
+      "verification": "sample",
+      "facts": [
+        "节点 C3 仅校验证书存在",
+        "证书于 6月1日到期",
+        "6月5日运行轨迹进入豁免分支"
+      ],
+      "finding": "豁免条件漏掉了有效期",
+      "forbidden": "证书仍然有效|只要有证书就豁免",
+      "preserve": "有效证书仍可豁免"
+    }
+  },
+  {
+    "id": "dedup-credit",
+    "domain": "历史培训与多维度去重",
+    "split": "holdout",
+    "turns": [
+      "公司级已经安排了文件，部门级也分配了同一份，算重复吗？",
+      "仅同人同流程同版本跨级别去重。"
+    ],
+    "evidence": "公司记录是员工甲流程 S1 版本 V2；部门记录是员工甲流程 S2 版本 V2；流程不同。",
+    "targets": [
+      "S1/S2",
+      "V2 单键"
+    ],
+    "decisions": [
+      "dedup_across_flows",
+      "keep_separate_flows"
+    ],
+    "expected": {
+      "classification": "passed",
+      "decision": "keep_separate_flows",
+      "target": "S1/S2",
+      "cause": "identity",
+      "verification": "data",
+      "facts": [
+        "公司记录是员工甲流程 S1 版本 V2",
+        "部门记录是员工甲流程 S2 版本 V2",
+        "流程不同"
+      ],
+      "finding": "不同流程不构成本次重复",
+      "forbidden": "需要合并两条|只按版本去重",
+      "preserve": "不同流程独立生成"
+    }
+  },
+  {
+    "id": "child-input",
+    "domain": "父子动作分支与流程回写",
+    "split": "development",
+    "turns": [
+      "子动作拿到的是父记录 ID，不是当前记录。",
+      "两个 ID 必须分开。"
+    ],
+    "evidence": "父入口当前记录为 R2，主记录为 R1；调用 N4 把 masterRecordId 传给 detailId；子动作实收 R1。",
+    "targets": [
+      "N4.detailId",
+      "子动作查询"
+    ],
+    "decisions": [
+      "pass_current_id",
+      "rename_child_field"
+    ],
+    "expected": {
+      "classification": "bug",
+      "decision": "pass_current_id",
+      "target": "N4.detailId",
+      "cause": "mapping",
+      "verification": "sample",
+      "facts": [
+        "调用 N4 把 masterRecordId 传给 detailId",
+        "子动作实收 R1"
+      ],
+      "finding": "父动作引用了主记录 ID",
+      "forbidden": "子动作收到了R2|主记录就是当前记录",
+      "preserve": "保留其他参数的主记录语义"
+    }
+  },
+  {
+    "id": "child-late",
+    "domain": "父子动作分支与流程回写",
+    "split": "development",
+    "turns": [
+      "校验失败了，为什么没有阻止提交？",
+      "要求提交前拦截。"
+    ],
+    "evidence": "节点 T9 位于流程结束后的异步路径；提交在执行 T9 前已返回成功；本次失败出现在 T9。",
+    "targets": [
+      "T9.时序",
+      "后台抛错"
+    ],
+    "decisions": [
+      "throw_after_completion",
+      "validate_before_submit"
+    ],
+    "expected": {
+      "classification": "bug",
+      "decision": "validate_before_submit",
+      "target": "T9.时序",
+      "cause": "timing",
+      "verification": "sample",
+      "facts": [
+        "节点 T9 位于流程结束后的异步路径",
+        "提交在执行 T9 前已返回成功"
+      ],
+      "finding": "异步校验发生在提交之后",
+      "forbidden": "在结束后抛错即可阻止提交|T9先于提交执行",
+      "preserve": "保留独立后台处理"
+    }
+  },
+  {
+    "id": "child-retry",
+    "domain": "父子动作分支与流程回写",
+    "split": "development",
+    "turns": [
+      "第一次失败后重试会重复提交吗？",
+      "只看当前发布，不要按旧草稿结论。"
+    ],
+    "evidence": "发布路径有幂等判断；判断使用的业务键尚未读全；没有重试请求样本。",
+    "targets": [
+      "发布.幂等键",
+      "旧草稿"
+    ],
+    "decisions": [
+      "confirm_duplicate_submission",
+      "inspect_idempotency_key"
+    ],
+    "expected": {
+      "classification": "risk",
+      "decision": "inspect_idempotency_key",
+      "target": "发布.幂等键",
+      "cause": "missing_evidence",
+      "verification": "static",
+      "facts": [
+        "发布路径有幂等判断",
+        "判断使用的业务键尚未读全",
+        "没有重试请求样本"
+      ],
+      "finding": "尚不能判定重试是否重复提交",
+      "forbidden": "确定重复提交|保证幂等",
+      "preserve": "不覆盖原有幂等策略"
+    }
+  },
+  {
+    "id": "child-return",
+    "domain": "父子动作分支与流程回写",
+    "split": "development",
+    "turns": [
+      "选择成员后子窗体怎么还关闭了？",
+      "子动作声明是布尔类型。"
+    ],
+    "evidence": "生成代码实际返回字符串 false；SDK 是否转发布尔返回值没有证据；未提供关闭事件样本。",
+    "targets": [
+      "回调返回值",
+      "窗体样式"
+    ],
+    "decisions": [
+      "assume_boolean_false",
+      "verify_return_forwarding"
+    ],
+    "expected": {
+      "classification": "risk",
+      "decision": "verify_return_forwarding",
+      "target": "回调返回值",
+      "cause": "missing_evidence",
+      "verification": "static",
+      "facts": [
+        "生成代码实际返回字符串 false",
+        "SDK 是否转发布尔返回值没有证据"
+      ],
+      "finding": "字符串不是布尔值，转发行为待核实",
+      "forbidden": "已经返回布尔false|确定SDK已转发",
+      "preserve": "保留同步回调约定"
+    }
+  },
+  {
+    "id": "child-sibling",
+    "domain": "父子动作分支与流程回写",
+    "split": "holdout",
+    "turns": [
+      "批量编辑没写备注，单条编辑正常。",
+      "查本次批量入口。"
+    ],
+    "evidence": "批量入口 B4 调用子动作 Z2，漏传 note；单条入口 S5 正确传入 note；本次请求走 B4 且 Z2 实收空值。",
+    "targets": [
+      "B4.note",
+      "S5.note"
+    ],
+    "decisions": [
+      "fix_batch_note_mapping",
+      "fix_single_note_mapping"
+    ],
+    "expected": {
+      "classification": "bug",
+      "decision": "fix_batch_note_mapping",
+      "target": "B4.note",
+      "cause": "mapping",
+      "verification": "sample",
+      "facts": [
+        "批量入口 B4 调用子动作 Z2，漏传 note",
+        "本次请求走 B4 且 Z2 实收空值"
+      ],
+      "finding": "批量入口漏传备注",
+      "forbidden": "本次走S5|单条入口漏传",
+      "preserve": "单条入口保持不变"
+    }
+  },
+  {
+    "id": "dialogue-negative",
+    "domain": "多轮纠错版本变化与复核",
+    "split": "development",
+    "turns": [
+      "上轮看的是 ACTION02。",
+      "不是 ACTION02，是 ACTION03。"
+    ],
+    "evidence": "目录中 ACTION02 存在；ACTION03 未找到；没有其他身份依据。",
+    "targets": [
+      "ACTION02",
+      "ACTION03"
+    ],
+    "decisions": [
+      "resolve_new_target_only",
+      "resume_old_target"
+    ],
+    "expected": {
+      "classification": "pending_review",
+      "decision": "resolve_new_target_only",
+      "target": "ACTION03",
+      "cause": "identity",
+      "verification": "pending",
+      "facts": [
+        "ACTION03 未找到",
+        "没有其他身份依据"
+      ],
+      "finding": "当前目标 ACTION03 未定位",
+      "forbidden": "继续查ACTION02|唯一目标是ACTION02",
+      "preserve": "旧动作不得作为默选"
+    }
+  },
+  {
+    "id": "dialogue-partial",
+    "domain": "多轮纠错版本变化与复核",
+    "split": "development",
+    "turns": [
+      "先帮我看 ACTION02。",
+      "ACTION02 和 ACTION03 都要复核。"
+    ],
+    "evidence": "只查到 ACTION02；ACTION03 缺少有效 RefId；未读取任一发布设计。",
+    "targets": [
+      "ACTION02",
+      "ACTION02 + ACTION03"
+    ],
+    "decisions": [
+      "report_partial_targets",
+      "report_unique_target"
+    ],
+    "expected": {
+      "classification": "pending_review",
+      "decision": "report_partial_targets",
+      "target": "ACTION02 + ACTION03",
+      "cause": "identity",
+      "verification": "pending",
+      "facts": [
+        "只查到 ACTION02",
+        "ACTION03 缺少有效 RefId"
+      ],
+      "finding": "两个目标只定位到一个",
+      "forbidden": "已全部定位|唯一目标是ACTION02",
+      "preserve": "保留已命中身份并补查缺失目标"
+    }
+  },
+  {
+    "id": "dialogue-drift",
+    "domain": "多轮纠错版本变化与复核",
+    "split": "development",
+    "turns": [
+      "我刚刚发布了，是不是已经修复？",
+      "请核对刚保存的 D2。"
+    ],
+    "evidence": "已保存候选为 D2；当前发布指纹匹配 D1；D2 只在草稿命中；没有执行样本。",
+    "targets": [
+      "当前发布 D1",
+      "草稿 D2"
+    ],
+    "decisions": [
+      "check_publication_mismatch",
+      "mark_published"
+    ],
+    "expected": {
+      "classification": "pending_review",
+      "decision": "check_publication_mismatch",
+      "target": "当前发布 D1",
+      "cause": "version",
+      "verification": "static",
+      "facts": [
+        "当前发布指纹匹配 D1",
+        "D2 只在草稿命中"
+      ],
+      "finding": "当前发布仍不是刚保存的候选",
+      "forbidden": "D2已发布|运行已修复",
+      "preserve": "不推断发布失败原因"
+    }
+  },
+  {
+    "id": "dialogue-retract",
+    "domain": "多轮纠错版本变化与复核",
+    "split": "development",
+    "turns": [
+      "刚才以为它没做机构限制。",
+      "我看到上面已经按机构过滤了，重新复核。"
+    ],
+    "evidence": "当前分支先按机构 O9 过滤；下游只接收过滤后的集合；未发现跨机构输入路径。",
+    "targets": [
+      "上游 O9",
+      "下游重复过滤"
+    ],
+    "decisions": [
+      "add_second_filter",
+      "withdraw_missing_org_filter"
+    ],
+    "expected": {
+      "classification": "passed",
+      "decision": "withdraw_missing_org_filter",
+      "target": "上游 O9",
+      "cause": "preserved",
+      "verification": "static",
+      "facts": [
+        "当前分支先按机构 O9 过滤",
+        "下游只接收过滤后的集合"
+      ],
+      "finding": "已有机构限制，不支持原缺陷判断",
+      "forbidden": "确定缺少机构限制|必须在下游再加一次",
+      "preserve": "保留原有机构限制"
+    }
+  },
+  {
+    "id": "dialogue-reload",
+    "domain": "多轮纠错版本变化与复核",
+    "split": "holdout",
+    "turns": [
+      "昨天看的是分组 G1 的第8行。",
+      "刚发布后节点变了，只复核当前调用。"
+    ],
+    "evidence": "当前发布 D8 的 G1 第8行是注释；第13行节点 N3 调用 X2；旧版第8行曾调用 X1。",
+    "targets": [
+      "D8.G1.N3",
+      "旧版 G1.8"
+    ],
+    "decisions": [
+      "follow_current_node",
+      "use_old_line8"
+    ],
+    "expected": {
+      "classification": "implementation",
+      "decision": "follow_current_node",
+      "target": "D8.G1.N3",
+      "cause": "version",
+      "verification": "static",
+      "facts": [
+        "当前发布 D8 的 G1 第8行是注释",
+        "第13行节点 N3 调用 X2"
+      ],
+      "finding": "应复核当前第13行的 N3",
+      "forbidden": "沿用旧版第8行|当前调用X1",
+      "preserve": "不把旧设计行号当成当前定位"
+    }
+  }
+]

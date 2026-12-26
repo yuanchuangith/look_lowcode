@@ -8,6 +8,54 @@ from gxp_core.service import GxpReadonlyService
 
 
 class EvidenceBindingTests(unittest.TestCase):
+    def test_compare_declared_key_multisets_without_promoting_partial_rows(self):
+        expected = [{"member": "01", "version": "1"}, {"member": "01", "version": "2"}]
+        query = {"filters": [{"field": "org", "value": "org1"}],
+                 "columns": ["member", "version"], "expected_keys": expected}
+        actual = {"row_count": 2, "truncated": False, "rows": [expected[0], expected[0]]}
+        self.repository.get_records.return_value = actual
+        result = self.service.get_records("training", **query)
+        self.assertEqual("different", result["key_comparison"]["status"])
+        self.assertEqual([1], result["key_comparison"]["missing_expected_indices"])
+        self.assertEqual([1], result["key_comparison"]["unexpected_row_indices"])
+        self.assertEqual("business_key_multiset_differs_in_filter_scope", result["counterevidence"][0]["fact"])
+        self.assertNotIn("expected_keys", self.repository.get_records.call_args.kwargs)
+        actual.update(rows=expected[::-1])
+        self.assertEqual("matched", self.service.get_records("training", **query)["key_comparison"]["status"])
+        actual.update(rows=[expected[0], {"member": "01", "version": 2}])
+        self.assertEqual("different", self.service.get_records("training", **query)["key_comparison"]["status"])
+        for truncated, rows in ((True, expected), (False, [{"member": "01"}, expected[0]])):
+            actual.update(truncated=truncated, rows=rows)
+            result = self.service.get_records("training", **query)
+            self.assertEqual("partial", result["coverage_status"])
+            self.assertEqual("incomplete", result["key_comparison"]["status"])
+            self.assertNotIn("missing_expected_indices", result["key_comparison"])
+        self.repository.get_records.reset_mock()
+        with self.assertRaisesRegex(ValueError, "Include all"):
+            self.service.get_records("training", **{**query, "columns": ["member"]})
+        self.repository.get_records.assert_not_called()
+
+    def test_static_counterevidence_needs_inputs_and_actual_call_bindings(self):
+        from test_control_flow import block_node, design, predicate
+
+        data = design([
+            block_node("if", "IfCondition", filters=[predicate("state", "Equal", "'approved'")]),
+            block_node("write", "UpdateData"), block_node("end", "IfEnd"),
+            block_node("call", "CallAction", actionName={"value": "callee"},
+                       source={"paramName": "items", "dataType": "string", "code": "selected"}),
+        ])
+        self.repository.load_design.return_value["data_json"] = data
+        data["actionData"].append({"key": "callee", "inputParams": [{"name": "items", "dataType": "array"}],
+                                   "data": [block_node("code", "CustomCode")]})
+        result = self.service.inspect_control_flow("ACTION01", group="main", follow_calls=True,
+                                                   scenarios={"draft": {"state": "draft"}, "missing": {}})
+        self.assertFalse(result["runtime_verified"])
+        self.assertEqual("partial", result["coverage_status"])
+        self.assertEqual([("draft", "if")], [(r["scenario"], r["node_key"]) for r in result["counterevidence"]])
+        self.assertTrue({"scenario_inputs_unresolved", "call_chain_incomplete"} <= {g["code"] for g in result["evidence_gaps"]})
+        self.assertTrue({"dynamic_code_effects_unresolved", "binding_type_difference"}
+                        <= {entry["reason"] for entry in result["call_flow"]["unresolved"]})
+
     def setUp(self):
         self.service = object.__new__(GxpReadonlyService)
         self.service.repository = Mock()

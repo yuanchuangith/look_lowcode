@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 from typing import Annotated, Any, Literal, NotRequired, Required, TypedDict
 
-from pydantic import Field
+from pydantic import Field, StrictBool
 
 MCP_DIR = Path(__file__).resolve().parent
 if str(MCP_DIR) not in sys.path:
@@ -418,8 +418,16 @@ def inspect_control_flow(
     max_actions: int = 8,
     max_output_bytes: int = 32768,
     expected_binding: EvidenceBinding | None = None,
+    expected_paths: dict[str, dict[str, StrictBool | Literal["last_write"]]] | None = None,
 ) -> dict[str, Any]:
-    """Reconstruct complete control blocks, dependency graphs and static scenario paths."""
+    """Reconstruct control blocks, dependencies and static scenario paths.
+
+    Inspect coverage_status, evidence_gaps and counterevidence before attribution.
+    A branch excluded by supplied inputs is a static fact, not runtime evidence.
+    For one complete group, expected_paths maps scenario names to node keys:
+    true/false checks path selection; "last_write" checks a final direct assignment.
+    path_comparison locates the first mismatch among these confirmed checkpoints.
+    """
     with request_context():
         return service().inspect_control_flow(
             identifier,
@@ -438,6 +446,7 @@ def inspect_control_flow(
             max_nodes=max_nodes,
             max_edges=max_edges,
             follow_calls=follow_calls,
+            **({"expected_paths": expected_paths} if expected_paths is not None else {}),
             max_call_depth=max_call_depth,
             max_actions=max_actions,
             max_output_bytes=max_output_bytes,
@@ -560,7 +569,9 @@ def diagnose_codex_input(
     as trace_dynamic_exception. Follow diagnosis.next_cursor/detail_cursor with
     unchanged text/at_time/context/context_lines and matching response_detail.
     Natural language filters paths and document identifiers before identity
-    lookup. Follow next_read for a unique action. Generated-text fallback is
+    lookup. Compare requested_targets, excluded_targets and unresolved_targets.
+    Partial or ambiguous results never select one action. Follow next_read for a
+    unique action only when resolution_complete is true. Generated-text fallback is
     limited to an explicitly quoted error message with no matching action or page.
     """
     return service().diagnose_codex_input(text, at_time=at_time, context=context,
@@ -610,6 +621,7 @@ def get_records(
     limit: int = 50,
     expected_binding: EvidenceBinding | None = None,
     record_identity: RecordIdentity | None = None,
+    expected_keys: Annotated[list[dict[str, Any]], Field(min_length=1, max_length=500)] | None = None,
 ) -> dict[str, Any]:
     """Read narrowly filtered business records with structured operators and a hard limit.
 
@@ -623,6 +635,10 @@ def get_records(
     filter_scope distinguishes no_declared_key, key_only and key_with_additional_filters.
     Zero rows exclude the specified filters; only a verified key_only lookup establishes
     absence for that business key in the queried table and environment.
+    Optional expected_keys compares an independently sourced multiset of business keys
+    against filtered rows without changing the query. Include all 1..8 key columns.
+    key_comparison reports zero-based missing_expected_indices / unexpected_row_indices;
+    incomplete means no reliable comparison. Check coverage_status and evidence_gaps.
     """
     with request_context():
         return service().get_records(
@@ -634,6 +650,7 @@ def get_records(
             limit=limit,
             **({"expected_binding": expected_binding} if expected_binding else {}),
             **({"record_identity": record_identity} if record_identity else {}),
+            **({"expected_keys": expected_keys} if expected_keys is not None else {}),
         )
 
 

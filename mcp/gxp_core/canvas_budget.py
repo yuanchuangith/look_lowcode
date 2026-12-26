@@ -86,6 +86,8 @@ def canvas_payload(result: dict[str, Any], limit: int, *, identifier: str, tool:
             }})
     bounded["next_read"] = reads or [{"tool": tool, "arguments": {"identifier": identifier, "design_id": (result.get("design") or {}).get("design_id")}, "instruction": "Narrow to an exact group and node, then read its paramsValue with inspect_action.value_path."}]
     bounded["evidence_complete"] = False
+    if "coverage_status" in result:
+        bounded["coverage_status"] = "partial"
     bounded.update(guidance("canvas_evidence_omitted", "canvas_conclusions", next_read=bounded["next_read"],
                            can_continue=("confirmed_canvas_facts",)))
     bounded["response_complete"] = False
@@ -101,6 +103,26 @@ def canvas_payload(result: dict[str, Any], limit: int, *, identifier: str, tool:
         with_steps = {**bounded, "group_local_steps": result["group_local_steps"]}
         if payload_size(with_steps) <= limit:
             bounded = with_steps
+    comparison = result.get("path_comparison")
+    if comparison:
+        # Never retain a clipped first difference without its scope/checkpoint.
+        bounded.pop("path_comparison", None)
+        with_checks = {**bounded, "path_comparison": comparison}
+        if payload_size(with_checks) <= limit:
+            bounded = with_checks
+        else:
+            compact = {key: result[key] for key in ("evidence_binding", "design") if key in result}
+            compact.update(response_complete=False, response_truncated=True, coverage_status="partial", status="partial",
+                           runtime_verified=False, evidence_complete=False,
+                           conclusion_gate="candidate_only_until_omitted_evidence_is_read",
+                           omitted=[{"path": "$", "count": len(result) - len(compact) - 1, "reason": "object_fields"}],
+                           next_step="Repeat with fewer scenarios or a larger byte budget.")
+            compact.update(guidance("canvas_evidence_omitted", "canvas_conclusions"))
+            compact["path_comparison"] = comparison
+            if payload_size(compact) > limit:
+                compact["path_comparison"] = {"status": "incomplete", "reason": "comparison_budget_reached"}
+            if payload_size(compact) <= limit:
+                bounded = compact
     analysis = result.get("step_analysis")
     if analysis:
         # Keep the count and its coverage together, even when the graph and

@@ -14,7 +14,7 @@ GXP 低代码只读诊断 MCP。服务不会执行数据库写入、画布保存
 | 查详细契约、测量附件及历史设计 | [参考及历史资料索引](docs/README.md)，日常开发统一从开发主文档进入 |
 | 启动 stdio 或部署 HTTP / systemd | 本文的[运行方式](#运行方式)与[Linux 部署](#linux-systemd-部署) |
 
-当前插件版本以 [.codex-plugin/plugin.json](.codex-plugin/plugin.json) 为准（0.5.4），源码索引为 v4。CPM CLI 的 0.3.1 是独立版本。
+当前插件版本以 [.codex-plugin/plugin.json](.codex-plugin/plugin.json) 为准，源码索引为 v4。CPM CLI 独立版本管理。
 
 ## 读取大配置
 
@@ -132,6 +132,8 @@ CPM 快照补充页面全貌、菜单、组件、模型、数据集、字典、�
 - `inspect_component_filters(identifier, component, ...)`：聚合同一组件跨分组的全部 `DataFilter` 写入点，返回执行阶段、完整过滤事实、父级分支和相邻节点；不返回生成 C#。
 
 `inspect_action` 为每个命中节点增量返回最小 `control_flow` 配对元数据。`inspect_control_flow(identifier, ...)` 先解析完整动作分组，再按节点或范围裁剪最小完整控制块，可返回结构化块、文本树、控制流 Mermaid、数据依赖 Mermaid，以及最多 20 个命名场景的三态静态路径。它覆盖 IF/ElseIf/Else、循环和 Try/Catch/Finally；结构漂移、孤立分支、闭合错误或未知插件块会显式返回 `valid | partial | invalid`，不会把不完整窗口伪装成确定配对。
+
+排查“重复申请为什么又建任务”时，给同一完整分组传入正常与异常的 `scenarios`，用 `expected_paths` 指定已确认的分支或写入预期。`path_comparison` 会指出第一个不符合预期的检查点和决定它的条件、早退或覆盖位置。见[输入示例和证据边界](skills/gxp-lowcode-debug/references/branch-verification.md#按预期检查点定位差异)。
 
 `inspect_action` 默认 `include_generated_csharp=false`，新增 `max_nodes=20`。传入 `terms` 不再隐式搜索生成 C#；旧调用方必须显式传 `include_generated_csharp=true`。精确 `csharp_line` 不受该默认值影响。节点超过 `max_nodes`、生成 C# 超过 20 处或完整参数命中超过 10 个节点时，响应返回截断/缩小范围元数据。
 

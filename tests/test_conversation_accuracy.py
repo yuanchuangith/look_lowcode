@@ -35,6 +35,50 @@ class Repository:
 
 
 class ConversationAccuracyTests(unittest.TestCase):
+    def test_rejected_target_never_supplies_identity_or_recheck_on_a_miss(self):
+        old = {"anchors": [{"action_code": "ACTION02", "design_id": "stale", "node_key": "old"}],
+               "findings": [{"id": "BUG-01", "status": "pending_review"}]}
+        engine = DiagnosticEngine(Repository(), CanvasInspector())
+        for text in ("不是 ACTION02，是 ACTION03。", "不是动作编号 ACTION02，改查 ACTION03",
+                     "ACTION02 说错了，应该是 ACTION03", "ACTION02，今天只看 ACTION03"):
+            with self.subTest(text=text):
+                result = engine.diagnose_codex_input(text, context=old)
+                self.assertEqual("not_found", result["action_resolution_status"])
+                self.assertEqual(["ACTION03"], result["requested_targets"])
+                self.assertEqual(["ACTION02"], result["excluded_targets"])
+                self.assertEqual(["ACTION03"], result["unresolved_targets"])
+                self.assertFalse(result["resolution_complete"])
+                self.assertNotIn("next_read", result)
+                record = result["conversation_context"]["record"]
+                self.assertFalse(record.get("findings"))
+                self.assertFalse(record["anchors"])
+                self.assertFalse(engine.diagnose_codex_input("再复核", context=record)["context_anchor_reused"])
+        self.assertEqual("stale", old["anchors"][0]["design_id"])
+
+    def test_partial_and_fuzzy_hits_cannot_be_selected_or_reused_as_unique(self):
+        class Catalog(Repository):
+            def search_actions(self, query, **kwargs):
+                if query == "岗位矩阵":
+                    return [{"action_name": "岗位矩阵修订", "ref_id": "near-match"}]
+                return []
+
+        engine = DiagnosticEngine(Catalog(), CanvasInspector())
+        for text, missing in (("ACTION02 和 ACTION03 两个动作都复核一下", "ACTION03"),
+                              ("ACTION02 和公共动作：未收录动作名称", "未收录动作名称")):
+            result = engine.diagnose_codex_input(text, context={"anchors": [{"action_code": "ACTION02"}]})
+            self.assertEqual("partial", result["action_resolution_status"])
+            self.assertEqual([missing], result["unresolved_targets"])
+            self.assertTrue(result["requires_action_selection"])
+            self.assertFalse(result["resolution_complete"])
+            self.assertNotIn("next_read", result)
+            self.assertNotIn("recheck_target", result)
+            self.assertFalse(result["conversation_context"]["record"]["anchors"])
+        result = engine.diagnose_codex_input("公共动作：岗位矩阵")
+        self.assertEqual("ambiguous", result["action_resolution_status"])
+        self.assertEqual(["岗位矩阵"], result["ambiguous_targets"])
+        self.assertNotIn("next_read", result)
+        self.assertEqual("unique", engine.diagnose_codex_input("ACTION02 不是必填")["action_resolution_status"])
+
     def test_context_is_stateless_and_does_not_claim_verification(self):
         context = {"anchors": [{"action_code": "ACTION01"}], "findings": [{"id": "BUG-01", "status": "reported_fixed"}], "exclusions": ["hours"]}
         original = copy.deepcopy(context)

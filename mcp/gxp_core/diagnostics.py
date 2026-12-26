@@ -8,6 +8,7 @@ from .canvas import CanvasInspector, condition_ast, evaluate_condition_ast
 from .repository import GxpRepository
 from .source_hints import build_source_hints
 from .conversation import anchor_identifiers, conversation_context
+from .evidence_guidance import guidance
 
 
 STACK_FRAME = re.compile(
@@ -44,13 +45,15 @@ ACTION_NAME_PREFIX = re.compile(
     re.IGNORECASE,
 )
 ACTION_NAME_STOP = re.compile(
-    r"(?:没有|应该|怎么|如何|出现|这个|是否|为什么|报错|异常|问题|失败|成功|查看|排查)"
+    r"(?:没有|应该|怎么|如何|出现|这个|是否|为什么|报错|异常|问题|失败|成功|查看|排查|"
+    r"(?:都|一起|分别|再)(?:复核|检查)|都看)"
 )
 
 
 def action_name_queries(text: str, *, include_quoted: bool = True) -> list[str]:
     candidates: list[str] = []
-    for match in ACTION_NAME_PREFIX.finditer(text or ""):
+    separated = re.sub(r"(?:和|与|以及)(?=(?:公共|表单)?动作)", "，", text or "")
+    for match in ACTION_NAME_PREFIX.finditer(separated):
         candidate = ACTION_NAME_STOP.split(match.group("name"), maxsplit=1)[0].strip()
         if len(candidate) >= 2:
             candidates.append(candidate)
@@ -59,7 +62,7 @@ def action_name_queries(text: str, *, include_quoted: bool = True) -> list[str]:
             candidate = ACTION_NAME_STOP.split(quoted, maxsplit=1)[0].strip()
             if len(candidate) >= 2:
                 candidates.append(candidate)
-    return list(dict.fromkeys(candidates))[:5]
+    return list(dict.fromkeys(candidates))
 
 
 def page_name_queries(text: str) -> list[str]:
@@ -115,7 +118,37 @@ def action_identity_tokens(text: str) -> list[str]:
         explicit.append(stripped)
     plausible = [token for token in ACTION_CODE.findall(text)
                  if not token.isdecimal() and (len(token) != 8 or not token.islower() or not token.isalpha())]
-    return list(dict.fromkeys(explicit + plausible))[:30]
+    return list(dict.fromkeys(explicit + plausible))
+
+
+# Only routing syntax can exclude an identity. A negated business predicate
+# after a target ("ACTION01 不是必填") does not exclude that target.
+_TARGET_PREFIX = r"""\s*(?:(?:公共|表单)?动作(?:编号|编码)?|ref[_ ]?id)?[\s：:#=`“"']*"""
+_NOT_TARGET = re.compile(r"(?:不是|并非|不要(?:再)?(?:查|看)|排除|之前(?:查的|看的|是)|原来(?:查的|是))" + _TARGET_PREFIX + "$", re.I)
+_ONLY_TARGET = re.compile(r"(?:只(?:看|查|复核|检查)|改(?:查|看|成)|(?:说错了|写错了)[，,\s]*(?:是|应该是)?)" + _TARGET_PREFIX + "$", re.I)
+
+
+def _partition_targets(text, candidates):
+    """Retain a new requested list after an explicit scope change."""
+    requested, excluded = [], []
+    if not candidates:
+        return requested, excluded
+    if len(candidates) > 100:
+        raise ValueError("Narrow the request to at most 100 explicit action references")
+    pattern = re.compile("|".join(re.escape(item) for item in sorted(candidates, key=len, reverse=True)))
+    for match in pattern.finditer(text):
+        query = match.group()
+        prefix = text[max(0, match.start() - 48):match.start()]
+        if _ONLY_TARGET.search(prefix):
+            excluded.extend(requested)
+            requested.clear()
+        if _NOT_TARGET.search(prefix):
+            if query in requested:
+                requested.remove(query)
+            excluded.append(query)
+        elif query not in requested:
+            requested.append(query)
+    return requested, [item for item in dict.fromkeys(excluded) if item not in requested]
 
 
 def parse_dynamic_exception(text: str) -> dict[str, Any]:
@@ -601,14 +634,25 @@ class DiagnosticEngine:
                 ],
             }
         query_text = routing_text(text)
-        tokens = action_identity_tokens(query_text)
-        actions = self.repository.resolve_actions(tokens) if tokens else []
+        identifiers = action_identity_tokens(query_text)
+        include_quoted = not identifiers and not EXPLICIT_ERROR_TEXT.search(query_text)
+        names = [name for name in action_name_queries(query_text, include_quoted=include_quoted)
+                 if not any(name.removeprefix("编号").removeprefix("编码").startswith(token) for token in identifiers)
+                 and name not in {"编号", "编码", "code"}]
+        requested, excluded = _partition_targets(query_text, identifiers + names)
+        # "公共动作 X，调用 Y 后失败" describes a caller for a specific failed
+        # call. Do not infer a second requested target from this context alone.
+        caller_names = [name for name in names if name in requested and identifiers
+                        and re.search(re.escape(name) + r"[，,\s]+调用\s*[\w-]+\s*[后时](?:失败|报错|异常)", query_text)]
+        requested = [name for name in requested if name not in caller_names]
+        tokens = [item for item in requested if item in identifiers][:30]
+        rows = self.repository.resolve_actions(tokens) if tokens else []
         token_matches = [
             {
                 "query": token,
                 "matches": [
                     item
-                    for item in actions
+                    for item in rows
                     if token
                     in {
                         str(item.get("ref_id", "")),
@@ -621,28 +665,38 @@ class DiagnosticEngine:
         ambiguous_tokens = [
             item["query"] for item in token_matches if len(item["matches"]) > 1
         ]
-        known_names = {str(item.get(key) or "").casefold()
-                       for item in actions for key in ("ref_id", "action_code", "action_name")}
-        name_queries = [query for query in action_name_queries(query_text, include_quoted=not actions)
-                        if query.casefold() not in known_names]
-        name_matches = []
-        seen_ref_ids = {str(item.get("ref_id", "")) for item in actions}
+        matches = {item["query"]: item["matches"] for item in token_matches}
+        for item in rows:
+            if item.get("action_name") in names and item["action_name"] in requested:
+                matches.setdefault(item["action_name"], []).append(item)
+        name_queries = [name for name in names if name in requested and name not in matches][:5]
         for query in name_queries:
-            for item in self.repository.search_actions(query, limit=20):
-                ref_id = str(item.get("ref_id", ""))
-                if not ref_id or ref_id in seen_ref_ids:
-                    continue
-                item["matched_query"] = query
-                name_matches.append(item)
-                seen_ref_ids.add(ref_id)
-        actions.extend(name_matches)
+            hits = self.repository.search_actions(query, limit=20)
+            matches[query] = [{**item, "matched_query": query} for item in hits if item.get("ref_id")]
+        actions = [item for hits in matches.values() for item in hits]
         reused_context = False
-        page_queries = page_name_queries(query_text) if not actions and PAGE_SEMANTICS.search(query_text) else []
-        if not actions and not tokens and not name_queries and not page_queries:
-            for anchor in anchor_identifiers(context_state):
-                actions.extend(self.repository.resolve_action(anchor))
-            actions = list({str(action.get("ref_id")): action for action in actions}.values())
+        page_queries = page_name_queries(query_text) if not actions and not excluded and PAGE_SEMANTICS.search(query_text) else []
+        if not requested and not excluded and not page_queries:
+            requested = anchor_identifiers(context_state)
+            for anchor in requested:
+                matches[anchor] = self.repository.resolve_action(anchor)
+                actions.extend(matches[anchor])
             reused_context = bool(actions)
+        by_ref = {}
+        for action in actions:
+            if action.get("ref_id"):
+                by_ref.setdefault(action["ref_id"], action)
+        actions = list(by_ref.values())
+        unresolved = [query for query in requested if not matches.get(query)]
+        uncertain = [query for query in requested if matches.get(query) and (
+            len(matches[query]) != 1 or not matches[query][0].get("ref_id")
+            or (query in name_queries and query not in {
+                matches[query][0].get(key) for key in ("action_name", "action_code", "ref_id")
+            })
+        )]
+        complete = bool(requested and not unresolved and not uncertain)
+        status = ("not_found" if not actions else "partial" if unresolved else
+                  "ambiguous" if uncertain or len(actions) > 1 else "unique")
         page_candidates = []
         seen_pages: set[str] = set()
         if not actions and hasattr(self.repository, "search_pages"):
@@ -672,6 +726,12 @@ class DiagnosticEngine:
         result = {
             "input_kind": "natural_language",
             "resolved_actions": actions,
+            "requested_targets": requested,
+            "excluded_targets": excluded,
+            "caller_context_names": caller_names,
+            "unresolved_targets": unresolved,
+            "ambiguous_targets": uncertain,
+            "resolution_complete": complete,
             "mentioned_tables": tables,
             "design_text_matches": design_text_matches,
             "design_text_search_status": design_text_status,
@@ -690,20 +750,11 @@ class DiagnosticEngine:
                 if len(page_candidates) == 1
                 else "candidates"
             ),
-            "action_resolution_status": (
-                "not_found"
-                if not actions
-                else "ambiguous"
-                if ambiguous_tokens or len({str(item.get("ref_id", "")) for item in actions}) > 1
-                else "unique"
-            ),
-            "requires_action_selection": bool(
-                ambiguous_tokens
-                or len({str(item.get("ref_id", "")) for item in actions}) > 1
-            ),
+            "action_resolution_status": status,
+            "requires_action_selection": status in {"partial", "ambiguous"},
             "next_tools": [
                 "inspect_action"
-                if actions
+                if status == "unique"
                 else "list_page_actions"
                 if page_candidates
                 else "resolve_action",
@@ -718,33 +769,37 @@ class DiagnosticEngine:
             ),
         }
         result["source_hints"] = build_source_hints(
-            action=actions[0] if len(actions) == 1 else None,
+            action=actions[0] if status == "unique" else None,
             text=text,
         )
-        if result["action_resolution_status"] == "unique" and actions[0].get("ref_id"):
+        if unresolved or uncertain:
+            result.update(guidance("target_resolution_incomplete", "action_identity",
+                                   can_continue=("independently_resolved_targets",),
+                                   stop_reason="resolve_missing_or_ambiguous_targets"))
+        if status == "unique":
             result["next_read"] = {"tool": "get_design_versions", "arguments": {"ref_id": actions[0]["ref_id"]}}
         if context_state is not None:
             record = context_state["record"]
-            explicit_target = tokens or name_matches or (name_queries and ACTION_NAME_PREFIX.search(query_text)) or page_queries
-            if record.get("anchors") and not reused_context and explicit_target:
+            explicit_target = requested or excluded or page_queries
+            if not reused_context and explicit_target and (record.get("anchors") or record.get("findings")):
                 # The record is passed back on the next follow-up. Keep an old node/design
                 # only for the same action; never carry it across an explicit target change.
-                old_anchors = record["anchors"]
+                old_anchors = record.get("anchors", [])
                 record["anchors"] = []
-                if result["action_resolution_status"] == "unique":
+                if status == "unique":
                     action = actions[0]
-                    identities = {str(action[key]).casefold() for key in ("ref_id", "action_code", "action_name") if action.get(key)}
-                    if any(value.casefold() in identities for value in tokens + name_queries):
-                        identity = {key: action[key] for key in ("ref_id", "action_code") if action.get(key)}
-                        for anchor in old_anchors:
-                            key = "ref_id" if anchor.get("ref_id") else "action_code"
-                            if key in identity and anchor.get(key) == identity[key]:
-                                record["anchors"].append(anchor)
-                        if not record["anchors"]:
-                            record["anchors"] = [identity]
+                    identity = {key: action[key] for key in ("ref_id", "action_code") if action.get(key)}
+                    for anchor in old_anchors:
+                        key = "ref_id" if anchor.get("ref_id") else "action_code"
+                        if key in identity and anchor.get(key) == identity[key]:
+                            record["anchors"].append(anchor)
+                if not record["anchors"] or len(record["anchors"]) != len(old_anchors):
+                    record.pop("findings", None)
+                if status == "unique" and not record["anchors"]:
+                    record["anchors"] = [identity]
             result["conversation_context"] = context_state
             result["context_anchor_reused"] = reused_context
-            if len(actions) == 1 and context_state["refresh_required"]:
+            if status == "unique" and context_state["refresh_required"]:
                 result["next_tools"] = ["compare_designs", "inspect_action"]
                 result["recheck_target"] = {"ref_id": actions[0].get("ref_id"), "use_current_design": True, "reuse_old_canvas_lines": False}
         return result
@@ -812,6 +867,7 @@ class DiagnosticEngine:
                 }
             )
         definite = [item["matched"] for item in evaluations if item["matched"] is not None]
+        match = ast_evaluation.get("result", "unknown")
         return {
             "action": design.get("metadata"),
             "version": version,
@@ -819,7 +875,12 @@ class DiagnosticEngine:
             "evaluations": evaluations,
             "all_definite_filters_match": all(definite) if definite else None,
             "condition_ast": ast,
-            "tri_state_result": ast_evaluation.get("result", "unknown"),
+            "tri_state_result": match,
+            "coverage_status": "partial" if match == "unknown" else "complete_in_scope",
+            "coverage_scope": "supplied_predicate_inputs",
+            "counterevidence": [{"fact": "predicate_false_for_supplied_inputs", "node_key": node_key}]
+                               if match == "false" else [],
+            **(guidance("predicate_unresolved", "predicate_result") if match == "unknown" else {"evidence_gaps": []}),
             "unresolved_inputs": ast_evaluation.get("unresolved_inputs", []),
             "note": "Static three-state evaluation only; expressions and missing inputs remain unknown.",
         }

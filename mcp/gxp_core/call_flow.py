@@ -4,8 +4,82 @@ import json
 from typing import Any
 
 from .canvas import node_facts
-from .canvas_references import expression_variable_accesses, select_groups, variable_access
+from .canvas_references import expression_variable_accesses, parameter_code, select_groups, variable_access
 from gxp_project_context.action_steps import STEP_LIMIT, entry_keys, measure, project
+
+
+class _Parameters:
+    """Native groups declare key/title/type; older snapshots use named lists or maps."""
+
+    def __init__(self, group, direction):
+        values = group.get(direction)
+        self.direction = direction
+        self.available = isinstance(values, (list, dict))
+        self.by_name = {}
+        self.by_key = {}
+        self.ambiguous = set()
+        if isinstance(values, dict):
+            self.by_name = {name: item if isinstance(item, dict) else {} for name, item in values.items()}
+        elif isinstance(values, list):
+            for item in values:
+                if not isinstance(item, dict):
+                    continue
+                key = item.get("key")
+                name = item.get("name") or item.get("paramName") or item.get("title")
+                if not isinstance(name, str) or not name:
+                    continue
+                if name in self.by_name:
+                    self.ambiguous.add(name)
+                self.by_name[name] = item
+                if isinstance(key, str) and key:
+                    if key in self.by_key:
+                        self.ambiguous.update((name, self.by_key[key]))
+                    self.by_key[key] = name
+
+    def bindings(self, params, via, unresolved):
+        direction = self.direction
+        is_input = direction == "inputParams"
+        if is_input and not self.available:
+            unresolved.append({"via": via, "reason": "parameter_declarations_unavailable"})
+            return {}
+        matched = {}
+        for key, value in (params.get(direction) or {}).items():
+            if not isinstance(value, dict) or (is_input and key in {"actionName", "isAsync"}):
+                continue
+            keyed = self.by_key.get(key)
+            supplied = value.get("paramName")
+            if is_input and not keyed and not supplied:
+                continue
+            name = str(supplied or keyed or key)
+            declaration = self.by_name.get(name)
+            if name in self.ambiguous:
+                unresolved.append({"via": via, "reason": "duplicate_parameter_declaration", "parameter": name})
+                continue
+            if name in matched:
+                matched[name] = None
+                unresolved.append({"via": via, "reason": "duplicate_parameter_binding", "parameter": name})
+                continue
+            if (keyed and keyed != name) or (declaration and declaration.get("key") not in (None, "", key)):
+                matched[name] = None
+                unresolved.append({"via": via, "reason": "binding_key_difference", "parameter": name,
+                                   "direction": direction, "key": key})
+                continue
+            if declaration is None:
+                reason = "argument_not_declared" if is_input else "return_binding_unresolved"
+                unresolved.append({"via": via, "reason": reason, "parameter": name})
+                continue
+            expected, observed = declaration.get("dataType") or declaration.get("type"), value.get("dataType")
+            if expected and observed and expected != observed:
+                unresolved.append({"via": via, "reason": "binding_type_difference", "direction": direction,
+                                   "parameter": name, "declared_type": expected, "binding_type": observed})
+            matched[name] = parameter_code(value)
+        if is_input:
+            missing = [name for name, item in self.by_name.items()
+                       if name not in matched and item.get("required", True)
+                       and not any(field in item for field in ("default", "defaultValue"))]
+            if missing:
+                unresolved.append({"via": via, "reason": "missing_arguments_candidate", "parameters": missing})
+        return {name: value for name, value in matched.items() if value is not None}
 
 
 def expand_calls(repository, inspector, root_design: dict[str, Any], *, group: str | None, node_key: str | None, version: str, at_time: str | None, max_depth: int = 2, max_actions: int = 8, max_nodes: int = 120, max_edges: int = 240, start: int | None = None, end: int | None = None, scope: str = "auto", step_analysis=None, selection=None) -> dict[str, Any]:
@@ -70,14 +144,6 @@ def expand_calls(repository, inspector, root_design: dict[str, Any], *, group: s
             return None
         return key
 
-    def contract(action_group, name):
-        values = action_group.get(name)
-        if isinstance(values, list):
-            return {str(item.get("name") or item.get("paramName") or ""): item.get("required", True) and not any(key in item for key in ("default", "defaultValue")) for item in values if isinstance(item, dict)}
-        if isinstance(values, dict):
-            return {key: not isinstance(value, dict) or value.get("required", True) and not any(field in value for field in ("default", "defaultValue")) for key, value in values.items()}
-        return None
-
     def visit(design, selected_group, depth, ancestry, selected_indices=None):
         design_key = identity(design)
         scope = design_key + "/" + str(selected_group["key"])
@@ -94,7 +160,7 @@ def expand_calls(repository, inspector, root_design: dict[str, Any], *, group: s
         if control is None:
             control = inspector.control_flow.analyze_group(selected_group)
         indices = range(control["node_count"]) if selected_indices is None else sorted(selected_indices)
-        outputs = contract(selected_group, "outputParams")
+        outputs = _Parameters(selected_group, "outputParams")
         for index in indices:
             if control["structure_status"] != "valid":
                 unresolved.append({"scope": scope, "reason": "invalid_control_structure"})
@@ -108,9 +174,14 @@ def expand_calls(repository, inspector, root_design: dict[str, Any], *, group: s
                 return
             branch = flow["enclosing_path"]
             facts = node_facts(raw, runtime=control["action_type"])
+            if raw.get("elementKey") == "CustomCode":
+                unresolved.append({"via": location, "reason": "dynamic_code_effects_unresolved"})
             observed_references = set()
             for reference in facts.get("references", []):
                 if reference.get("kind") == "field":
+                    continue
+                # Call outputs receive the callee's value; they are not reads by the caller.
+                if facts.get("called_action") and reference["source_path"].startswith("paramsValue.outputParams."):
                     continue
                 signature = reference["role"], reference["expression"], reference["source_path"]
                 if signature in observed_references:
@@ -134,14 +205,28 @@ def expand_calls(repository, inspector, root_design: dict[str, Any], *, group: s
                 target = scope + "/field/" + str(facts.get("model_or_table", "")) + "/" + mapping["field"]
                 add_node(target, "field", name=mapping["field"], model=facts.get("model_or_table"))
                 add_edge(location, target, "writes_field", location, branch)
-            return_value = ((raw.get("paramsValue") or {}).get("inputParams") or {}).get("returnValue")
-            if (isinstance(return_value, dict) and outputs
+            params = raw.get("paramsValue") or {}
+            inputs = params.get("inputParams") or {}
+            return_value = inputs.get("returnValue")
+            return_name = None
+            if (raw.get("elementKey") == "ExitAction" and isinstance(return_value, dict)
                     and flow.get("exit_scope") != "lock"):
-                return_name = return_value.get("paramName") or (next(iter(outputs)) if len(outputs) == 1 else None)
-                if return_name in outputs:
-                    returned = scope + "/return/" + return_name
-                    add_node(returned, "return", name=return_name, scope=scope)
-                    add_edge(location, returned, "returns", location, branch)
+                return_name = return_value.get("paramName")
+                if not return_name and len(outputs.by_name) == 1:
+                    return_name = next(iter(outputs.by_name))
+            elif raw.get("elementKey") in {"SetVariable", "SetVariableValue"}:
+                owner = inputs if raw["elementKey"] == "SetVariableValue" else params.get("outputParams") or {}
+                selector = owner.get("variableName") or {}
+                if isinstance(selector, dict) and selector.get("paramTypes") == "outputParam":
+                    access = facts.get("assignment_access") or variable_access(parameter_code(selector))
+                    if (access and access["name"] == "outputParams" and access["path_complete"]
+                            and len(access["path"]) == 1):
+                        return_name = access["path"][0]
+            if isinstance(return_name, str) and return_name in outputs.by_name and return_name not in outputs.ambiguous:
+                returned = scope + "/return/" + return_name
+                add_node(returned, "return", name=return_name, scope=scope)
+                relation = "returns" if raw["elementKey"] == "ExitAction" else "assigns_output"
+                add_edge(location, returned, relation, location, branch)
             if facts.get("loop_source") and facts.get("loop_item"):
                 target = add_variable(variable_access(facts["loop_item"]), design_key=design_key, group_scope=scope, via=location)
                 for access in expression_variable_accesses(facts["loop_source"]):
@@ -150,6 +235,8 @@ def expand_calls(repository, inspector, root_design: dict[str, Any], *, group: s
                         add_edge(source, target, "query_result_to_item", location, branch)
             called = facts.get("called_action")
             if not called:
+                if raw.get("elementKey") in {"CallAction", "CallPublicAction"}:
+                    unresolved.append({"via": location, "reason": "call_target_missing"})
                 continue
             target_design = design
             if called["kind"] == "public":
@@ -181,32 +268,18 @@ def expand_calls(repository, inspector, root_design: dict[str, Any], *, group: s
             target_scope = identity(target_design) + "/" + str(target_group["key"])
             add_node(target_scope, "action_group", group_key=target_group["key"], design=identity(target_design))
             add_edge(location, target_scope, "calls", location, branch)
-            declared = contract(target_group, "inputParams")
-            arguments = facts.get("call_parameters", [])
-            if declared is None:
-                unresolved.append({"via": location, "reason": "parameter_declarations_unavailable"})
-            else:
-                supplied = {argument["name"] for argument in arguments}
-                missing = [name for name, required in declared.items() if name and required and name not in supplied]
-                if missing:
-                    unresolved.append({"via": location, "reason": "missing_arguments_candidate", "parameters": missing})
-            for argument in arguments:
-                target = target_scope + "/variable/" + argument["name"]
-                add_node(target, "parameter", name=argument["name"], scope=target_scope, declaration_verified=declared is not None and argument["name"] in declared)
-                for access in expression_variable_accesses(argument["expression"]):
+            declared = _Parameters(target_group, "inputParams")
+            for name, expression in declared.bindings(params, location, unresolved).items():
+                target = target_scope + "/variable/" + name
+                add_node(target, "parameter", name=name, scope=target_scope, declaration_verified=True)
+                for access in expression_variable_accesses(expression):
                     source = add_variable(access, design_key=design_key, group_scope=scope, via=location)
                     if source:
                         add_edge(source, target, "argument_to_parameter", location, branch)
-            returns = contract(target_group, "outputParams")
-            for key, output in ((raw.get("paramsValue") or {}).get("outputParams") or {}).items():
-                if not isinstance(output, dict):
-                    continue
-                name = output.get("paramName") or key
-                if returns is None or name not in returns:
-                    unresolved.append({"via": location, "reason": "return_binding_unresolved", "parameter": name})
-                    continue
+            returns = _Parameters(target_group, "outputParams")
+            for name, expression in returns.bindings(params, location, unresolved).items():
                 source = target_scope + "/return/" + name
-                target = add_variable(variable_access(str(output.get("code") or output.get("value") or "")),
+                target = add_variable(variable_access(expression),
                                       design_key=design_key, group_scope=scope, via=location)
                 add_node(source, "return", name=name, scope=target_scope)
                 if target:

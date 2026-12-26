@@ -47,6 +47,36 @@
 
 ## 针对性验证
 
+### 按已确认路径定位首个差异（0.5.16）
+
+`inspect_control_flow` 可选传入 `expected_paths`，与既有 `scenarios` 共用分组选择和三态求值。对照只涵盖一个完整分组、指定输入与检查点；按画布顺序指出首个不符的条件、同级分支、提前退出或后续直接赋值。缺少影响判断的证据时，返回最后一个匹配点和未决位置，不跳过它给后面的节点判责。使用方法和边界见[按预期检查点定位差异](skills/gxp-lowcode-debug/references/branch-verification.md#按预期检查点定位差异)。
+
+2026-12-27 用 `tests/test_path_comparison.py` 对文件新增、修订、流程、模板记录申请、纸质分发、批处理各给四组固定输入和独立预期，每组设计再各改错一次运算符、一次 AND/OR。未传预期时只提供路径事实，无法自动与业务规则比较；传入后，24/24 组原始场景与预期一致，12/12 个错误变体均定位到预设动作、分组、判断节点及受影响的操作；同一输入的原始场景矩阵逐项一致。未知输入、缺失节点、无效结构和动态赋值另验，未计入通过数。
+
+按上述六个正确设计每轮各调用一次（共 24 场景），同一进程、内存目录、预热后交替六轮；仅取树形视图且关闭关系图。未传预期中位数 9.87 ms（9.14–18.68），传入预期 11.22 ms（8.01–17.57）。这是本机静态检查的额外成本，不代表线上耗时或模型判断质量。
+
+### 原生输出参数溯源（0.5.15）
+
+文件新增流程 `aI0sWVQt` 的“提交前验证”第 9 行把子动作输出 `validationMessage` 接到 `rowChoiceMessage`。原生分组用 `key/title/type` 声明，调用点的键对应声明 Key，`paramName` 对应声明名称。旧识别只看 `name/paramName`，误报 `return_binding_unresolved`。离线回归 `tests/test_accuracy_evidence.py` 覆盖原生声明、输出对象赋值、接收变量及冲突和重名。图中 `assigns_output` 不代表退出或事件拦截；还需核对实际命中与消费。见[分支复核](skills/gxp-lowcode-debug/references/branch-verification.md#结构与场景)。
+
+### 目标、反证与业务键（0.5.14）
+
+2026-12-27 合成对照：同一内存目录和 7 条输入，真实服务路由从 `364f8f0` 的 4/7 到 7/7。修复了两种纠正目标和部分命中后沿用旧动作的问题。
+
+另用同一模型的独立盲评会话，按 `make_prompt` 提供同样的固定证据和不同版本技能，按 `evaluate_answers` 评分。共 14 个原案例和 30 个新增案例，35 个开发案例、9 个留出案例。每版每组一次，非线上总体准确率。以下均为命中数，分母在列名中；“原因标签”只核对类别，不证明自由文本的因果链正确。
+
+| 版本 | 定位 /44 | 决策 /44 | 分类完全一致 /44 | 原因标签 /44 | 证据层级 /44 | 误报 /31 | 漏报 /13 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 原版 | 43 | 44 | 39 | 34 | 38 | 1 | 0 |
+| 首轮 | 43 | 44 | 36 | 33 | 38 | 0 | 0 |
+| 区分旧推断、已查行为与待补证项后 | 43 | 44 | 38 | 36 | 39 | 0 | 0 |
+
+最终版留出集定位与决策各 9/9，原因标签 8/9，分类 7/9（原版 8/9）。严格整答评分中 13 个有字段不符，31 个自由改述需人工复核，自动整答通过 0 个；不能将 44 个正确决策换算为整答准确率。保留了分类回退和未核实的改述，未放宽评分规则。本次分组明细及复核队列见相邻 Write 仓库 `output/accuracy-20261227/look-review.json`。
+
+- 多目标先按当前原话区分明确排除项和实际目标。仅当前目标全部精确解析到同一身份时才提供单目标续读。部分命中返回 `partial`，不继承旧节点、版本和待复核问题；多目标分别命中不同身份时沿用 `ambiguous`，用 `resolution_complete` 区分是否逐项成功。复测 `test_conversation_accuracy.py`、`test_diagnostics.py` 和 `test_diagnose_mcp.py`。
+- `inspect_control_flow`、`evaluate_node_predicate`、`audit_action_writers`、`get_records` 在各自范围内给出 `coverage_status`、`counterevidence` 和 `evidence_gaps`。静态条件排除只针对所给输入；类型差异、动态调用与截断不是已确认缺陷。可选 `get_records(expected_keys=...)` 在查询结果内比较类型敏感的键及重复次数，不修改查询和实际记录绑定。复测 `test_evidence_binding.py`、`test_call_flow_scopes.py`、`test_writer_audit.py`；具体读法见[反证核对](skills/gxp-lowcode-debug/references/report-contract.md#反证核对)。
+- `python scripts/run_tests.py -p test_accuracy_replay.py` 离线核对评分器与独立用例；`python scripts/check_accuracy_routing.py` 用内存目录运行真实服务定位。另行授权模型用量后，运行 `python scripts/replay_accuracy.py --baseline <旧源码根目录> --output <独立输出目录>`，按相同模型、证据和案例对比两个版本。分别报告定位、固定证据问答、独立验收集和人工复核项，不合并成真实业务总体准确率。
+
 ### 诊断缓存与有限补查
 
 两个诊断分页工具复用进程内纯分析快照，按数据源/账号作用域、参数和分析器版本隔离。LRU 上限32项，单项8 MiB、累计序列化64 MiB，闲置5分钟淘汰（不是 Python 堆硬上限）。每次命中用本请求数据库会话重验全部实际读取依赖，含空候选、历史、当前副本与访问权限；无法完整记录、截断或验证失败时不使用缓存。大字段以同谓词 UTF-8 SHA2 重读，淘汰重建继续核对现有 v1/v2 游标指纹。缓存不落盘、不缓存新鲜度或授权结论。

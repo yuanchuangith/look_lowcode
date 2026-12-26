@@ -18,12 +18,15 @@ from .diagnostic_output import diagnostic_page, filter_summary, exception_summar
 from .canvas_match_page import action_match_page
 from .diagnostic_cache import diagnostic_snapshot
 from .call_flow import expand_calls
+from .path_comparison import compare_paths, validate_expected_paths
 from .business_logic_graph import BusinessLogicGraphError, GraphValidationError
 from .business_graph_store import BusinessGraphStore as BusinessLogicGraphStore
 from .edit_handoff import export_handoff, read_handoff
 from .publication_evidence import verify_publication
-from .evidence_binding import (DESIGN_KEYS, PAGE_KEYS, RECORD_KEYS, SCOPE_KEYS, declared_record_key,
-                               mismatch, page_binding, project_binding, record_scope, text_values)
+from .evidence_binding import (DESIGN_KEYS, PAGE_KEYS, RECORD_KEYS, SCOPE_KEYS, compare_record_keys,
+                               declared_record_key, expected_record_keys, mismatch, page_binding,
+                               project_binding, record_scope, text_values)
+from .evidence_guidance import control_flow_evidence, record_evidence
 from gxp_project_context import get_context
 from gxp_project_context.action_steps import EXCLUDED
 
@@ -749,8 +752,11 @@ class GxpReadonlyService:
         max_actions: int = 8,
         max_output_bytes: int = 32768,
         expected_binding: dict | None = None,
+        expected_paths: dict | None = None,
     ) -> dict[str, Any]:
         response_limit(max_output_bytes)
+        if expected_paths is not None:
+            validate_expected_paths(expected_paths, scenarios, group, node_key, start, end)
         if blocked := mismatch(expected_binding, self._scope(), SCOPE_KEYS):
             return blocked
         matches = self.repository.resolve_action(identifier)
@@ -786,7 +792,7 @@ class GxpReadonlyService:
         # Reuse the closed-block selection when both views have the same
         # entry; an unscoped summary and the default main entry are distinct.
         selection = None
-        if follow_calls and (group is not None or scope == "action"):
+        if expected_paths is not None or (follow_calls and (group is not None or scope == "action")):
             selection = self.inspector.control_flow.resolve_scope(
                 design["data_json"], group=group, node_key=node_key, start=start, end=end, scope=scope,
             )
@@ -815,6 +821,8 @@ class GxpReadonlyService:
                 max_edges=max_edges, start=start, end=end, scope=scope, step_analysis=flow["step_analysis"],
                 selection=selection,
             )
+        if expected_paths is not None:
+            flow["path_comparison"] = compare_paths(flow, selection, matches[0], design["design_id"], expected_paths)
         result = {
             "evidence_binding": binding,
             "action": design.get("metadata"),
@@ -841,6 +849,7 @@ class GxpReadonlyService:
             },
             "version_semantics": self._version_semantics(),
             **flow,
+            **control_flow_evidence(flow, current_runtime_copy),
         }
         return canvas_payload(result, max_output_bytes, identifier=identifier, tool="inspect_control_flow")
 
@@ -1072,6 +1081,7 @@ class GxpReadonlyService:
         limit: int = 50,
         expected_binding: dict | None = None,
         record_identity: dict | None = None,
+        expected_keys: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         binding = {**self._scope(), "table": table, "source_kind": "database_records", "artifact_role": "records",
                    "record_scope_sha256": record_scope(table, filters)}
@@ -1080,6 +1090,7 @@ class GxpReadonlyService:
             binding["record_key_sha256"] = digest
         if blocked := mismatch(expected_binding, binding, SCOPE_KEYS | RECORD_KEYS | {"app_id", "site_out_id"}):
             return blocked
+        keys = expected_record_keys(expected_keys, columns) if expected_keys is not None else None
         result = self.repository.get_records(
             table,
             filters=filters,
@@ -1104,7 +1115,10 @@ class GxpReadonlyService:
         if record_identity:
             proof.update(entity_type=record_identity["entity_type"], key_fields=key_fields,
                          filter_scope="key_only" if key_only else "key_with_additional_filters")
-        return {**result, "evidence_binding": binding, "record_identity_status": proof}
+        comparison = compare_record_keys(keys, result) if keys else None
+        return {**result, "evidence_binding": binding, "record_identity_status": proof,
+                **({"key_comparison": comparison} if comparison else {}),
+                **record_evidence(proof, truncated, comparison)}
 
     def evaluate_node_predicate(
         self,

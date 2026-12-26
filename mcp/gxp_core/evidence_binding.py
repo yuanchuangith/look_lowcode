@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
+from collections import defaultdict, deque
 from typing import Annotated, Literal, TypedDict
 
 from pydantic import Field
@@ -104,3 +106,55 @@ def declared_record_key(table, filters, identity):
         selected.append((field, value))
     digest = record_scope(table, [identity["entity_type"], sorted(selected)])
     return digest, fields, len(filters) == len(fields)
+
+
+def _business_key(row, fields):
+    values = {name.lower(): value for name, value in row.items()}
+    if len(values) != len(row):
+        return None
+    key = []
+    for field in fields:
+        value = values.get(field)
+        if (type(value) not in {str, int, float, bool} or isinstance(value, str) and not value.strip()
+                or isinstance(value, float) and not math.isfinite(value)):
+            return None
+        key.append((type(value), value))
+    return tuple(key)
+
+
+def expected_record_keys(expected, columns):
+    if not 1 <= len(expected) <= 500:
+        raise ValueError("expected_keys needs 1..500 independent expected records")
+    fields = [field.lower() for field in expected[0]]
+    if not 1 <= len(fields) <= 8 or any(not field.strip() for field in fields):
+        raise ValueError("expected_keys needs 1..8 business key fields")
+    if columns and not set(fields).issubset(name.lower() for name in columns):
+        raise ValueError("Include all expected_keys fields in columns")
+    indices = defaultdict(deque)
+    for index, row in enumerate(expected):
+        key = _business_key(row, fields)
+        if key is None or len(row) != len(fields):
+            raise ValueError("expected_keys requires the same fields and non-empty scalar values in every key")
+        indices[key].append(index)
+    return fields, indices
+
+
+def compare_record_keys(keys, result):
+    """Compare multisets without returning duplicate business values or assuming row order."""
+    fields, indices = keys
+    rows = result["rows"]
+    comparison = {"key_fields": fields, "status": "incomplete"}
+    if result["truncated"] or result["row_count"] != len(rows):
+        return comparison
+    unexpected = []
+    for index, row in enumerate(rows):
+        key = _business_key(row, fields)
+        if key is None:
+            return comparison
+        if indices.get(key):
+            indices[key].popleft()
+        else:
+            unexpected.append(index)
+    missing = sorted(index for bucket in indices.values() for index in bucket)
+    return {**comparison, "status": "different" if missing or unexpected else "matched",
+            "missing_expected_indices": missing, "unexpected_row_indices": unexpected}

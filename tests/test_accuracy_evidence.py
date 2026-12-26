@@ -43,11 +43,14 @@ class AccuracyEvidenceTests(unittest.TestCase):
         settings = replay.fallback_settings('model = "fixture-model"\n[mcp_servers.local]\nmodel = "not-root"\n[mcp_servers."quoted.name".env]\n[mcp_servers.\'literal-name\']')
         self.assertEqual("fixture-model", settings["model"])
         self.assertEqual({"local", "quoted.name", "literal-name"}, set(settings["mcp_servers"]))
-        case = {"id": "shared-type", "expected": {"classification": "risk", "decision": "verify_type_before_cast"}}
-        self.assertIsNone(replay.grade_case(case, {"classification": "clarification", "decision": "verify_type_before_cast"}))
-        self.assertIsNotNone(replay.grade_case(case, {"classification": "bug", "decision": "verify_type_before_cast"}))
         cases = json.loads((path.parents[1] / "tests/accuracy_replay_cases.json").read_text(encoding="utf-8"))
         self.assertEqual(14, len({case["id"] for case in cases}))
+        case = next(c for c in cases if c["id"] == "shared-type")
+        actual = {k: case["expected"][k] for k in ("decision", "cause", "target", "facts", "verification")}
+        actual.update(verification="pending", headline="先核实类型再决定能否强转",
+                      reason="没有实际 .NET 对象类型证据", classification="clarification")
+        self.assertIsNone(replay.grade_case(case, actual))
+        self.assertIsNotNone(replay.grade_case(case, {**actual, "classification": "bug"}))
 
     def test_method_scope_ignores_other_method_and_strings(self):
         code = 'class Generated {\nvoid Other() { var value = "file_ver_id"; }\nvoid target() { var value = detail["file_ver_id"]; var text = "} void Wrong() {"; }\n}'
@@ -192,6 +195,83 @@ class AccuracyEvidenceTests(unittest.TestCase):
         result = expand_calls(Repository(root), CanvasInspector(), root, group="main", node_key=None, version="published", at_time=None)
         reasons = {item["reason"] for item in result["unresolved"]}
         self.assertTrue({"recursive_call", "callee_group_unresolved"} <= reasons)
+
+    def test_native_output_object_assignment_reaches_the_callers_guard(self):
+        data = design([
+            node("validate", "CallAction", {
+                "actionName": {"value": "child"}, "pdoc": {"code": "currentId", "dataType": "string"},
+            }, {"pb81558e7": {"paramTypes": "custom", "paramName": "validationMessage",
+                              "code": "rowChoiceMessage", "value": "rowChoiceMessage", "dataType": "string"}}),
+            node("guard", "IfCondition", {"condition": {"Logic": "And", "Filters": [{
+                "target": {"paramTypes": "localVariable", "value": "localVariable-rowChoiceMessage",
+                           "dataType": "string", "code": "rowChoiceMessage"},
+                "equalTo": "NotEqualNull",
+            }]}}),
+            node("reject", "ExitAction", {"returnValue": {"paramTypes": "custom", "code": "false", "value": "false"}}),
+            node("end", "IfEnd"),
+        ])
+        data["actionData"][0]["actionType"] = "js"
+        data["actionData"].append({
+            "key": "child", "actionType": "csharp",
+            "inputParams": [{"key": "pdoc", "title": "docId", "type": "string"}],
+            "outputParams": [{"key": "pb81558e7", "type": "string", "title": "validationMessage",
+                              "required": False, "description": "起草明细的漏选提示"}],
+            "data": [node("message", "SetVariableValue", {
+                "variableName": {"paramTypes": "outputParam", "value": "outputParamObject", "code": "outputParams"},
+                "attributeName": "validationMessage", "attributeValue": {"code": "docId"},
+            })],
+        })
+        root = snapshot(data)
+        result = expand_calls(Repository(root), CanvasInspector(), root, group="main", node_key=None,
+                              version="published", at_time=None)
+        self.assertEqual([], result["unresolved"])
+        edges = {edge["type"]: edge for edge in result["edges"]}
+        self.assertTrue(edges["argument_to_parameter"]["target"].endswith("/child/variable/docId"))
+        self.assertTrue(edges["assigns_output"]["source"].endswith("/child/node/message"))
+        self.assertEqual(edges["assigns_output"]["target"], edges["return_to_caller"]["source"])
+        self.assertTrue(edges["return_to_caller"]["target"].endswith("/main/variable/rowChoiceMessage"))
+        consumers = [(edge["type"], edge["target"].split("/")[-1]) for edge in result["edges"]
+                     if edge["source"] == edges["return_to_caller"]["target"]]
+        self.assertEqual([("condition", "guard")], consumers)
+        self.assertNotIn("returns", edges)
+        self.assertFalse(result["runtime_verified"])
+
+    def test_native_direct_output_selector_is_not_a_similarly_named_local(self):
+        data = design([node("call", "CallAction", {"actionName": {"value": "child"}},
+                            {"panswer": {"code": "selected"}})])
+        data["actionData"].append({
+            "key": "child", "inputParams": [], "outputParams": [{"key": "panswer", "title": "answer"}],
+            "data": [node(kind, "SetVariable", {"variableValue": {"code": "source"}},
+                          {"variableName": {"code": "outputParams.answer", "paramTypes": kind}})
+                     for kind in ("outputParam", "localVariable")],
+        })
+        root = snapshot(data)
+        result = expand_calls(Repository(root), CanvasInspector(), root, group="main", node_key=None,
+                              version="published", at_time=None)
+        sources = [e["source"] for e in result["edges"] if e["type"] == "assigns_output"]
+        self.assertEqual(["root@root-design/child/node/outputParam"], sources)
+        self.assertTrue(any(e["type"] == "return_to_caller" for e in result["edges"]))
+
+    def test_return_edges_require_unambiguous_declarations_and_bindings(self):
+        first = {"key": "p1", "title": "message", "type": "string"}
+        other = {"key": "p2", "title": "other", "type": "string"}
+        supplied = {"paramName": "message", "code": "result"}
+        for declarations, bindings, reason in (
+            ([], {"p1": supplied}, "return_binding_unresolved"),
+            ([first, other], {"p2": supplied}, "binding_key_difference"),
+            ([first, dict(other, title="message")], {"p1": supplied}, "duplicate_parameter_declaration"),
+            ([first, dict(other, key="p1")], {"p1": supplied}, "duplicate_parameter_declaration"),
+            ([first], {"p1": supplied, "extra": supplied}, "duplicate_parameter_binding"),
+            ([{"name": "message"}], {"x": supplied, "y": supplied}, "duplicate_parameter_binding"),
+        ):
+            with self.subTest(declarations=declarations, bindings=bindings):
+                data = design([node("call", "CallAction", {"actionName": {"value": "child"}}, bindings)])
+                data["actionData"].append({"key": "child", "inputParams": [], "outputParams": declarations, "data": []})
+                root = snapshot(data)
+                result = expand_calls(Repository(root), CanvasInspector(), root, group="main", node_key=None,
+                                      version="published", at_time=None)
+                self.assertIn(reason, {row["reason"] for row in result["unresolved"]})
+                self.assertFalse(any(edge["type"] == "return_to_caller" for edge in result["edges"]))
 
     def test_historical_public_calls_keep_version_and_time(self):
         root = snapshot(design([node("call", "CallPublicAction", {"actionName": {"code": "child"}})]))

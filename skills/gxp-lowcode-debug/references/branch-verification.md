@@ -4,11 +4,32 @@
 
 ## 结构与场景
 
+- 静态分支反证限于传入的场景；`counterevidence` 最多列 8 项，完整结果以 `scenario_matrix` 为准。按 `call_flow.unresolved` 回到具体调用点，核对同名参数的来源、声明类型、生成代码转换、实际值、默认值与返回接收。类型标记不同是核对线索，不能直接判运行失败。动态代码影响、调用目标或参数未解析时不声称赋值链完整。
+- 原生分组参数用 `key/title/type` 声明，调用节点按槽位 Key 和 `paramName` 绑定，调用方接收变量可以另取名。沿 `assigns_output`（赋给输出参数）或 `returns`（直接退出）到 `return_to_caller`（调用方接收），再核对真正读取结果的条件及其分支。输出赋值不结束执行；同时存在多次赋值时，按本次路径核对最终有效值。键名冲突、重复或声明缺失时回看原始绑定，不凭同名补线。
+
 - 在目标时点的运行发布副本调用 `inspect_control_flow`，读取完整闭合块；不得用相邻节点或平铺 `parent_path` 猜 `Else/ElseIf/IfEnd`、循环结束、`Catch/Finally` 的配对。
 - 输出简短 `views.tree_text`，明确 `root_block`、`matched_branch`、`matched_end`。结构无效只能列“结构候选/待确认”，不判 Bug、不可达或给修改位置。
 - 使用 `follow_calls=true` 时，核对 `call_flow` 的实际选择范围与控制树一致。选中条件块应包含块内子动作；`calls` 为空只有在范围、结构及追踪状态完整时才说明该范围没有静态调用，不能把未展开或被限额中断当作没有后续赋值。
 - 跨分组追变量时，区分同一动作共享的全局身份与分组局部身份，并保留属性路径。对某属性的赋值不等于替换整个对象，另一个公共动作的同名变量也不能直接合并成同一共享对象。
 - 判定分支 Bug 须同时有当前运行副本、有效结构、用户明确规则、最小 `scenario_matrix`，且期望路径与三态静态实际路径矛盾。场景至少覆盖每个业务分支与空值边界，不要求指数穷举；`unknown`、函数、表达式和查询不是实际运行证据。
+
+## 按预期检查点定位差异
+
+例如已确认“正份数且没有现有任务时才新增”。按同一机构和同一模板版本，比较一条应建任务的分发关系和一条已有任务的关系。先从发布画布确定实际表达式、判断和新增节点 Key，再给 `inspect_control_flow` 传入一整个分组，不带 `node_key/start/end`：
+
+```json
+{
+  "identifier": "ACTION01", "group": "main",
+  "scenarios": {"first": {"paperCopies": 2, "existing": 0}, "repeat": {"paperCopies": 2, "existing": 1}},
+  "expected_paths": {"first": {"eligible": true, "insert": true}, "repeat": {"eligible": true, "insert": false}}
+}
+```
+
+示例中 `eligible` 仅指份数判断。用真实 Key 和已确认规则替换示例；每个场景最多 30 个检查点。输入是各条件求值时的值，不是自动执行查询或调用得到的结果。若同名变量在不同位置取值不同，不能用同一个假定值解释两处判断。循环次数、锁内状态、异常处理和真实并发另取运行证据。
+
+- `true/false` 检查对应 IF 分支是否选中或普通节点是否在该静态路径上；`"last_write"` 检查指定 `SetVariableValue` 是否是本组同一目标最后一处直接赋值，不代表字段值正确、数据库已写入或其他事件没有覆盖。
+- 读取 `path_comparison.cases`。按画布顺序遇到的第一个未决检查点返回 `incomplete`，先补 `unresolved_at` 所需证据。出现 `diverged` 时，核对 `last_match`、`first_difference.at` 和受影响的 `checkpoint`。前一个条件已命中、提前退出、后续覆盖都可能使目标与预期不符。若开启 `follow_calls`，`return_candidates` 只提供声明和接收变量的静态线索。
+- `consistent` 仅表示指定检查点与给定输入一致。还要对照同一业务对象的实际读取、写入、返回；分支偏差已被后续纠正时，不能用它解释最终异常。缺少独立规则时不要从现有画布反推预期。
 
 ## 事件、保护范围和有效步骤
 

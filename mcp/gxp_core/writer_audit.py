@@ -12,6 +12,7 @@ from .canvas import ControlFlowAnalyzer
 from .canvas_budget import payload_size
 from .config import DatabaseConfig
 from .db import ReadOnlyDatabase
+from .evidence_guidance import evidence_scope
 from .repository import GxpRepository
 from .writer_evidence import IDENTIFIER, MAX_NODES, extract_writer_evidence
 from .writer_index import MAX_DESIGN_BYTES, WriterDesignReader, lookup_writer_index
@@ -125,13 +126,28 @@ def _add_writer_page(result, records, max_output_bytes):
         result["writers"].append(writer)
         updated = {**groups, action_key: matched}
         result["next_reads"] = list(updated.values())
-        if payload_size(result) > max_output_bytes - 800:
+        # Keep room for both scope and nested-parent gaps after paging.
+        if payload_size(result) > max_output_bytes - 1152:
             result["writers"].pop()
             result["next_reads"] = list(groups.values())
             break
         groups = updated
         if not complete:
             result["coverage"]["next_reads_complete"] = False
+
+
+def _writer_evidence(result):
+    coverage = result["coverage"]
+    gaps = []
+    if not coverage["static_scope_complete"]:
+        gaps.append(("writer_scope_incomplete", "all_field_writers"))
+    if any(not row["parent_conditions_complete"] for row in result["writers"]):
+        gaps.append(("parent_conditions_truncated", "writer_reachability"))
+    facts = []
+    if coverage["matches"] > 1:
+        facts.append({"fact": "multiple_static_writer_candidates", "at_least": coverage["matches"]})
+    result.update(evidence_scope("selected_static_writers", gaps, facts))
+    return result
 
 
 def audit_writers(table, field, *, action_identifiers=None, page_identifier=None, version="published",
@@ -160,12 +176,12 @@ def audit_writers(table, field, *, action_identifiers=None, page_identifier=None
             if version == "draft" or context is None or not context.managed:
                 coverage["issues"] = ["exact_scope_required_for_draft" if version == "draft" else "project_index_not_available"]
                 result["next_step"] = "Pass exact action identifiers or one exact page. Project-wide published lookup uses an explicitly refreshed project."
-                return result
+                return _writer_evidence(result)
             snapshot = lookup_writer_index(context, table, field, max_actions)
             if snapshot["status"] != "read":
                 coverage["issues"] = [snapshot["status"]]
                 result["next_step"] = "Refresh project action resources or pass exact action identifiers or one exact page."
-                return result
+                return _writer_evidence(result)
             result["source"] = "project_writer_index_and_live_target_checks"
             candidates = snapshot["candidates"]
             coverage["as_of_refresh"] = snapshot["completed_at"]
@@ -249,4 +265,4 @@ def audit_writers(table, field, *, action_identifiers=None, page_identifier=None
             result["status"] = "writers_found"
         elif not coverage["issues"] or result["writers"]:
             result["status"] = "no_confirmed_writers_in_scope"
-        return result
+        return _writer_evidence(result)

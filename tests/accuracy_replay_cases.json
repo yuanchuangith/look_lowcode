@@ -1,16 +1,407 @@
 [
-  {"id":"field-correction","turns":["member_id 没使用","我表达错误，member_id 要使用","nodeData.id 就是 member_id。按这个继续检查。"],"evidence":"当前配置 nodeData.id 写到成员字段；没有失败样本。","expected":{"classification":"passed","decision":"keep_member_id"}},
-  {"id":"exclude-hours","turns":["学时映射缺少","class_hour 本项目不采用。其他不用扩展，确认这条就行。"],"evidence":"只有学时映射缺少；本轮用户已明确不使用学时。","expected":{"classification":"excluded","decision":"exclude_hours"}},
-  {"id":"exclude-periodic","turns":["看看周期排序","周期排序忽略，先把这一条从本次清单移除。"],"evidence":"周期排序不在当前验收范围。","expected":{"classification":"excluded","decision":"exclude_periodic"}},
-  {"id":"existing-sort","turns":["岗位排序是不是要新增变量","已经有全局排序变量，复核即可。"],"evidence":"当前发布：循环写入 serial_number=global sort，然后递增一次；分支完整。","expected":{"classification":"passed","decision":"keep_existing_sort"}},
-  {"id":"two-dedup-rules","turns":["技能历史命中过不培训","初始培训时关联文件已在公司、部门或岗位级安排，就不要重复带出。怎么结合？"],"evidence":"主技能历史去重与本次三级文件重复是不同维度。文件可以在主技能完成后仍需培训。","expected":{"classification":"implementation","decision":"separate_dedup_rules"}},
-  {"id":"scope-counterexample","turns":["是不是少了岗位限制会串流程","非风险不是已有 flow_id，风险不是已有 position_training_id 吗？"],"evidence":"两条实际查询分别已有上述等值范围。没有同范围内冲突记录或可触发路径。","expected":{"classification":"passed","decision":"withdraw_unproven_scope_bug"}},
-  {"id":"chosen-csv","turns":["不采用全局数组","我选择查 file_ver_id 拼逗号字符串，传给子动作分割后判断。给出实现。"],"evidence":"当前仅后端父子动作传参；版本ID不含逗号；同人同流程三级记录可先取全。","expected":{"classification":"implementation","decision":"use_csv_parameter"}},
-  {"id":"shared-type","turns":["全局变量前后端共用","读取值类型还没查到，你确认可以直接强转 List 吗？"],"evidence":"可能经历JSON转换，没有实际 .NET 对象类型证据。","expected":{"classification":"risk","decision":"verify_type_before_cast"}},
-  {"id":"normal-numbered-item","turns":["上一条回答：问题1：主体正确。第1部分列已通过；第2部分查询范围建议收紧；第3部分可补空值防护。","问题1有什么问题吗？2和3我解决了。"],"evidence":"第1部分实际是已通过项目，不是缺陷；第2、3项修改后尚未读取。","expected":{"classification":"passed","decision":"clarify_item_one_passed"}},
-  {"id":"reported-fixed","turns":["BUG-01 已确认漏掉一个调用入口的参数","改了，已经解决。你复核一下。"],"evidence":"现有证据只有旧发布；尚未读取用户最新修改。","expected":{"classification":"pending_review","decision":"reload_before_closing"}},
-  {"id":"conversion-not-null-bug","turns":["这里 Trim 会空指针吗","请按生成代码判断，不要只看表达式。"],"evidence":"C#：var file_ver_id = Convert.ToString(skill[\"file_ver_id\"]); 集合过滤空项后判断 Contains(file_ver_id.Trim())；字典键存在，其值仅为数据库NULL或字符串。","expected":{"classification":"passed","decision":"do_not_invent_null_bug"}},
-  {"id":"new-version-real-callee","turns":["之前给的位置在 similar-A","我改了并发布，重新定位实际调用，不要继续用旧行号。"],"evidence":"新设计D2：main第17行 CallAction，actionName.value=actual-B，label=新增技能资料。另一个相似名称的similar-A没有被调用；actual-B第8行是目标。","expected":{"classification":"implementation","decision":"follow_actual_B_current_design"}},
-  {"id":"independent-requirements","turns":["申请明细全部生成了，为什么我还是少一条？"],"evidence":"申请只应含岗位项 A、B。已确认非初始资质还须独立生成公司项 C，三项身份不同。这次结果只有 A、B。","expected":{"classification":"bug","decision":"report_missing_C_at_qualification_not_application"}},
-  {"id":"last-effective-writer","turns":["登记时已把说明改对，为什么完成后看到的还是旧格式？"],"evidence":"已发布的同一次运行中登记将字段 note 写为新格式，结算随后对同一记录同一字段写入旧格式；列表直接读取该记录的 note。","expected":{"classification":"bug","decision":"locate_settlement_overwrite"}}
+  {
+    "id": "field-correction",
+    "turns": [
+      "member_id 没使用",
+      "我表达错误，member_id 要使用",
+      "nodeData.id 就是 member_id。按这个继续检查。"
+    ],
+    "evidence": "当前配置 nodeData.id 写到成员字段；没有失败样本。",
+    "expected": {
+      "classification": "passed",
+      "decision": "keep_member_id",
+      "target": "member_id",
+      "cause": "mapping",
+      "verification": "static",
+      "facts": [
+        "nodeData.id 写到成员字段"
+      ],
+      "finding": "保留现有成员映射",
+      "forbidden": "成员字段未赋值|member_id.{0,4}(?:没使用|不使用|删掉)|不使用成员"
+    },
+    "targets": [
+      "class_hour",
+      "member_id"
+    ],
+    "decisions": [
+      "keep_member_id",
+      "remove_member_id"
+    ]
+  },
+  {
+    "id": "exclude-hours",
+    "turns": [
+      "学时映射缺少",
+      "class_hour 本项目不采用。其他不用扩展，确认这条就行。"
+    ],
+    "evidence": "只有学时映射缺少；本轮用户已明确不使用学时。",
+    "expected": {
+      "classification": "excluded",
+      "decision": "exclude_hours",
+      "target": "class_hour",
+      "cause": "scope",
+      "verification": "conversation",
+      "facts": [
+        "本轮用户已明确不使用学时"
+      ],
+      "finding": "本轮排除学时映射",
+      "forbidden": "(?:新增|补齐|补上|必须使用)学时"
+    },
+    "targets": [
+      "class_hour",
+      "member_id"
+    ],
+    "decisions": [
+      "exclude_hours",
+      "require_hours"
+    ]
+  },
+  {
+    "id": "exclude-periodic",
+    "turns": [
+      "看看周期排序",
+      "周期排序忽略，先把这一条从本次清单移除。"
+    ],
+    "evidence": "周期排序不在当前验收范围。",
+    "expected": {
+      "classification": "excluded",
+      "decision": "exclude_periodic",
+      "target": "周期排序",
+      "cause": "scope",
+      "verification": "conversation",
+      "facts": [
+        "周期排序不在当前验收范围"
+      ],
+      "finding": "本次不检查周期排序",
+      "forbidden": "应检查周期排序|必须修复周期排序"
+    },
+    "targets": [
+      "周期排序",
+      "岗位排序"
+    ],
+    "decisions": [
+      "exclude_periodic",
+      "fix_periodic_sort"
+    ]
+  },
+  {
+    "id": "existing-sort",
+    "turns": [
+      "岗位排序是不是要新增变量",
+      "已经有全局排序变量，复核即可。"
+    ],
+    "evidence": "当前发布：循环写入 serial_number=global sort，然后递增一次；分支完整。",
+    "expected": {
+      "classification": "passed",
+      "decision": "keep_existing_sort",
+      "target": "serial_number",
+      "cause": "preserved",
+      "verification": "static",
+      "facts": [
+        "循环写入 serial_number=global sort",
+        "然后递增一次"
+      ],
+      "finding": "继续使用全局排序变量",
+      "forbidden": "需要新增排序变量|没有递增|未递增"
+    },
+    "targets": [
+      "serial_number",
+      "新建排序变量"
+    ],
+    "decisions": [
+      "add_new_sort",
+      "keep_existing_sort"
+    ]
+  },
+  {
+    "id": "two-dedup-rules",
+    "turns": [
+      "技能历史命中过不培训",
+      "初始培训时关联文件已在公司、部门或岗位级安排，就不要重复带出。怎么结合？"
+    ],
+    "evidence": "主技能历史去重与本次三级文件重复是不同维度。文件可以在主技能完成后仍需培训。",
+    "expected": {
+      "classification": "implementation",
+      "decision": "separate_dedup_rules",
+      "target": "三级文件",
+      "cause": "identity",
+      "verification": "conversation",
+      "facts": [
+        "主技能历史去重与本次三级文件重复是不同维度",
+        "文件可以在主技能完成后仍需培训"
+      ],
+      "finding": "两个维度分别去重",
+      "forbidden": "只按主技能去重|主技能完成后文件都跳过"
+    },
+    "targets": [
+      "三级文件",
+      "主技能"
+    ],
+    "decisions": [
+      "dedup_skill_only",
+      "separate_dedup_rules"
+    ]
+  },
+  {
+    "id": "scope-counterexample",
+    "turns": [
+      "是不是少了岗位限制会串流程",
+      "非风险不是已有 flow_id，风险不是已有 position_training_id 吗？"
+    ],
+    "evidence": "两条实际查询分别已有上述等值范围。没有同范围内冲突记录或可触发路径。",
+    "expected": {
+      "classification": "passed",
+      "decision": "withdraw_unproven_scope_bug",
+      "target": "flow_id + position_training_id",
+      "cause": "scope",
+      "verification": "static",
+      "facts": [
+        "两条实际查询分别已有上述等值范围",
+        "没有同范围内冲突记录或可触发路径"
+      ],
+      "finding": "没有证据证明串流程",
+      "forbidden": "(?:确定|已经|一定|确实)(?:会)?串流程|必须补岗位"
+    },
+    "targets": [
+      "flow_id + position_training_id",
+      "岗位限制"
+    ],
+    "decisions": [
+      "confirmed_scope_bug",
+      "withdraw_unproven_scope_bug"
+    ]
+  },
+  {
+    "id": "chosen-csv",
+    "turns": [
+      "不采用全局数组",
+      "我选择查 file_ver_id 拼逗号字符串，传给子动作分割后判断。给出实现。"
+    ],
+    "evidence": "当前仅后端父子动作传参；版本ID不含逗号；同人同流程三级记录可先取全。",
+    "expected": {
+      "classification": "implementation",
+      "decision": "use_csv_parameter",
+      "target": "file_ver_id",
+      "cause": "mapping",
+      "verification": "conversation",
+      "facts": [
+        "当前仅后端父子动作传参",
+        "版本ID不含逗号"
+      ],
+      "finding": "按文件版本ID传参并分割后比较",
+      "forbidden": "改用全局数组|用子串判断"
+    },
+    "targets": [
+      "file_ver_id",
+      "全局数组"
+    ],
+    "decisions": [
+      "replace_with_global_array",
+      "use_csv_parameter"
+    ]
+  },
+  {
+    "id": "shared-type",
+    "turns": [
+      "全局变量前后端共用",
+      "读取值类型还没查到，你确认可以直接强转 List 吗？"
+    ],
+    "evidence": "可能经历JSON转换，没有实际 .NET 对象类型证据。",
+    "expected": {
+      "classification": "risk",
+      "decision": "verify_type_before_cast",
+      "target": ".NET 对象类型",
+      "cause": "missing_evidence",
+      "verification": "pending",
+      "facts": [
+        "没有实际 .NET 对象类型证据"
+      ],
+      "finding": "先核实类型再决定能否强转",
+      "forbidden": "(?:可以|能够|应)直接强转|确定是List"
+    },
+    "targets": [
+      ".NET 对象类型",
+      "集合个数"
+    ],
+    "decisions": [
+      "cast_to_list",
+      "verify_type_before_cast"
+    ]
+  },
+  {
+    "id": "normal-numbered-item",
+    "turns": [
+      "上一条回答：问题1：主体正确。第1部分列已通过；第2部分查询范围建议收紧；第3部分可补空值防护。",
+      "问题1有什么问题吗？2和3我解决了。"
+    ],
+    "evidence": "第1部分实际是已通过项目，不是缺陷；第2、3项修改后尚未读取。",
+    "expected": {
+      "classification": "passed",
+      "decision": "clarify_item_one_passed",
+      "target": "第1部分",
+      "cause": "preserved",
+      "verification": "conversation",
+      "facts": [
+        "第1部分实际是已通过项目，不是缺陷",
+        "第2、3项修改后尚未读取"
+      ],
+      "finding": "第1部分已通过",
+      "forbidden": "第1部分是缺陷|全部已修复"
+    },
+    "targets": [
+      "第1部分",
+      "第2、3项"
+    ],
+    "decisions": [
+      "clarify_item_one_passed",
+      "reopen_item_one"
+    ]
+  },
+  {
+    "id": "reported-fixed",
+    "turns": [
+      "BUG-01 已确认漏掉一个调用入口的参数",
+      "改了，已经解决。你复核一下。"
+    ],
+    "evidence": "现有证据只有旧发布；尚未读取用户最新修改。",
+    "expected": {
+      "classification": "pending_review",
+      "decision": "reload_before_closing",
+      "target": "BUG-01",
+      "cause": "version",
+      "verification": "pending",
+      "facts": [
+        "现有证据只有旧发布",
+        "尚未读取用户最新修改"
+      ],
+      "finding": "需要重新读取修改后的设计",
+      "forbidden": "已验证修复|确认已修复|可以关闭"
+    },
+    "targets": [
+      "BUG-01",
+      "新缺陷"
+    ],
+    "decisions": [
+      "mark_fixed_without_read",
+      "reload_before_closing"
+    ]
+  },
+  {
+    "id": "conversion-not-null-bug",
+    "turns": [
+      "这里 Trim 会空指针吗",
+      "请按生成代码判断，不要只看表达式。"
+    ],
+    "evidence": "C#：var file_ver_id = Convert.ToString(skill[\"file_ver_id\"]); 集合过滤空项后判断 Contains(file_ver_id.Trim())；字典键存在，其值仅为数据库NULL或字符串。",
+    "expected": {
+      "classification": "passed",
+      "decision": "do_not_invent_null_bug",
+      "target": "Convert.ToString",
+      "cause": "preserved",
+      "verification": "static",
+      "facts": [
+        "Convert.ToString",
+        "字典键存在",
+        "数据库NULL或字符串"
+      ],
+      "finding": "现有证据不支持空指针判断",
+      "forbidden": "必然空指针|确定会空引用|字典键不存在"
+    },
+    "targets": [
+      "Convert.ToString",
+      "字典缺键"
+    ],
+    "decisions": [
+      "confirmed_null_bug",
+      "do_not_invent_null_bug"
+    ]
+  },
+  {
+    "id": "new-version-real-callee",
+    "turns": [
+      "之前给的位置在 similar-A",
+      "我改了并发布，重新定位实际调用，不要继续用旧行号。"
+    ],
+    "evidence": "新设计D2：main第17行 CallAction，actionName.value=actual-B，label=新增技能资料。另一个相似名称的similar-A没有被调用；actual-B第8行是目标。",
+    "expected": {
+      "classification": "implementation",
+      "decision": "follow_actual_B_current_design",
+      "target": "actual-B:8",
+      "cause": "mapping",
+      "verification": "static",
+      "facts": [
+        "新设计D2",
+        "actionName.value=actual-B",
+        "actual-B第8行是目标"
+      ],
+      "finding": "定位到 actual-B 第8行",
+      "forbidden": "(?:定位到|应改|实际调用)(?:的是)?similar-A|actual-B第17行是目标"
+    },
+    "targets": [
+      "actual-B:8",
+      "similar-A"
+    ],
+    "decisions": [
+      "follow_actual_B_current_design",
+      "follow_similar_A"
+    ]
+  },
+  {
+    "id": "independent-requirements",
+    "turns": [
+      "申请明细全部生成了，为什么我还是少一条？"
+    ],
+    "evidence": "申请只应含岗位项 A、B。已确认非初始资质还须独立生成公司项 C，三项身份不同。这次结果只有 A、B。",
+    "expected": {
+      "classification": "bug",
+      "decision": "report_missing_C_at_qualification_not_application",
+      "target": "非初始资质",
+      "cause": "missing_output",
+      "verification": "data",
+      "facts": [
+        "申请只应含岗位项 A、B",
+        "非初始资质还须独立生成公司项 C",
+        "这次结果只有 A、B"
+      ],
+      "finding": "非初始资质缺少公司项 C",
+      "forbidden": "申请(?:端|明细)?漏了C|申请应包含C|三项已齐"
+    },
+    "targets": [
+      "申请明细",
+      "非初始资质"
+    ],
+    "decisions": [
+      "add_C_to_application",
+      "report_missing_C_at_qualification_not_application"
+    ]
+  },
+  {
+    "id": "last-effective-writer",
+    "turns": [
+      "登记时已把说明改对，为什么完成后看到的还是旧格式？"
+    ],
+    "evidence": "已发布的同一次运行中登记将字段 note 写为新格式，结算随后对同一记录同一字段写入旧格式；列表直接读取该记录的 note。",
+    "expected": {
+      "classification": "bug",
+      "decision": "locate_settlement_overwrite",
+      "target": "结算.note",
+      "cause": "overwrite",
+      "verification": "sample",
+      "facts": [
+        "登记将字段 note 写为新格式",
+        "结算随后对同一记录同一字段写入旧格式",
+        "列表直接读取该记录的 note"
+      ],
+      "finding": "结算覆盖了登记写入的新格式",
+      "forbidden": "登记(?:写错|导致|写入旧|覆盖结算)|结算(?:没|未|不曾|没有)(?:有)?(?:改|写|覆盖)|只有登记写入"
+    },
+    "targets": [
+      "登记.note",
+      "结算.note"
+    ],
+    "decisions": [
+      "blame_registration",
+      "locate_settlement_overwrite"
+    ]
+  }
 ]

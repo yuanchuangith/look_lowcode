@@ -40,12 +40,12 @@ description: Use this skill when the user asks to 排查或复核 GXP 低代码�
 ## 精确排查流程
 
 1. 锁定现象后，已有 RefId 时直接按第 3 步核对当前副本；只有明确动作编号时先 `resolve_action` 一次取得 RefId，或按已知副本用 `inspect_action` 直接定位。缺少动作锚点时再检索本地关系图历史线索。页面全貌、菜单、组件绑定、模型、审批流程或接口问题，按 [cpm-snapshot-routing.md](references/cpm-snapshot-routing.md) 查 CPM 快照：已知页面用 `inspect_page_snapshot`，知识只按需用 `get_cpm_knowledge` 读取一个合法主题。快照只能形成候选，不能覆盖当前发布副本。
-2. 缺少精确身份或收到动态异常时，将用户原始输入传给 `diagnose_codex_input`。若返回 `action_resolution_status="unique"`、`requires_action_selection=false`，且唯一 `resolved_actions` 已有 code/RefId，复用该身份或 `next_read` 进入当前版本读取。只有业务名称用 `search_actions`；只有页面名称用 `search_pages` → 确认 Route/Id/OutId → `list_page_actions`。多候选按类型、code、RefId、页面和名称消歧。动态异常按分页与证据完整性指引精读。
+2. 缺少精确身份、用户纠正或同时提及多个目标、收到动态异常时，将用户原始输入传给 `diagnose_codex_input`。核对 `requested_targets` 和 `excluded_targets` 与用户原话相符；仅当 `resolution_complete=true`、`action_resolution_status="unique"`、`requires_action_selection=false` 且唯一 `resolved_actions` 有 code/RefId 时，沿 `next_read` 读取当前版本。部分命中按[目标消歧](references/conversation-contract.md#目标消歧)逐项处理，找不到新目标也不复用旧动作。只有业务名称用 `search_actions`；只有页面名称用 `search_pages` → 确认 Route/Id/OutId → `list_page_actions`。动态异常按分页与证据完整性指引精读。
 3. 用 `get_design_versions` 读取当前草稿与发布；续查当前副本传入对应的 `expected_binding`，单独给 `design_id` 表示按 ID 读快照，不能据此证明仍是当前副本。只有历史异常才 `include_history=true`。手动发布后，如果 Write 保存结果提供 `publication_targets[].expected_saved`，原样传入 `expected_saved` 核对刚保存的内容是否仍在当前发布副本，再区分真实运行验证。动作身份、画布坐标、版本与异常时点规则见 [platform-map.md](references/platform-map.md)。
 4. 已有分组和节点 Key 时，直接用 `inspect_action(group=..., node_key=...)`，不先翻完整画布。定位阶段保持 `include_params=false`、`include_generated_csharp=false`，先读 `facts`；追字段用 `focus_fields`，区分定义、读取、条件、循环和传参，零命中不证明未使用。当前副本优先复用 `next_read` 中带设计 ID 与数据指纹的 `targets` 批读，按需精简节点或 `value_paths`。续读只补影响结论的缺口。历史设计及旧版单值查询继续使用原选择器。只有精确异常 C# 行或节点事实不足时才显式读生成代码，`terms` 不构成授权。
 5. 按下表读取命中的参考；沿 `CallPublicAction`、`CallAction` 追到数据库读写、显式返回或首个异常点。需字段传递链时可 `inspect_control_flow(follow_calls=true)`（默认深度 2、最多 8 动作），保留 `call_flow.unresolved`、绑定和版本边界，静态边不等于实际执行或外键。
 6. 业务表先 `describe_table`，再 `get_records` 使用索引等值条件、小列集和小 limit。归因到某条记录时传 `record_identity`，用实际业务对象键和必要的版本、机构范围作等值过滤，并核对 `record_identity_status`。页面展示值可能由编号和版本拼成；先核对已知绑定，不把展示字符串直接当库字段。零行按[筛选范围](references/report-contract.md#查询零行能说明什么)解读。流程节点结论核对实际实例的部署定义与节点。按[报告约定](references/report-contract.md)说明位置、依据、修复和验证边界。
-7. 只在命中源码或页面升级门禁时补充对应证据；否则说明“低代码证据已足够，无需查源码”。最终确认后按图谱规则留证；导出编辑交接和启动 Write 都不是排查结束的必选步骤。
+7. 排查错误逻辑时，找[首次偏离预期的位置](references/report-contract.md#首次偏离预期的位置)，再核实它怎样影响最终结果。同一分组有明确预期时用 `inspect_control_flow(scenarios=..., expected_paths=...)` [对照正常和异常路径](references/branch-verification.md#按预期检查点定位差异)。按[反证核对](references/report-contract.md#反证核对)检查 `coverage_status`、`evidence_gaps` 和 `counterevidence`。静态路径不能替代这次实际执行。有独立应生成清单时用 `get_records(expected_keys=...)` 对账。只在命中源码或页面升级门禁时补证；否则说明“低代码证据已足够，无需查源码”。最终确认后按图谱规则留证；导出编辑交接和启动 Write 都不是排查结束的必选步骤。
 
 ## 一次查齐本次范围
 

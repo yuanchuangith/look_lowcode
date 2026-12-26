@@ -216,6 +216,11 @@ class ServerToolRegistrationTests(unittest.TestCase):
         self.assertEqual("auto", signature.parameters["scope"].default)
         self.assertEqual(120, signature.parameters["max_nodes"].default)
         self.assertEqual(240, signature.parameters["max_edges"].default)
+        self.assertIsNone(signature.parameters["expected_paths"].default)
+        with patch("server.service") as service:
+            checks = {"positive": {"publish": True, "record": "last_write"}}
+            inspect_control_flow("ACTION01", group="main", scenarios={"positive": {}}, expected_paths=checks)
+            self.assertEqual(checks, service.return_value.inspect_control_flow.call_args.kwargs["expected_paths"])
 
 
 if __name__ == "__main__":

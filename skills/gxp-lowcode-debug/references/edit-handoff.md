@@ -1,5 +1,7 @@
 # 可选的本机诊断留证
 
+能直接复用时，将当前精确页面或动作副本的 `evidence_binding` 传给 Write 的 `expected_binding`。发布副本解释运行行为，当前草稿才是编辑基线；先核对项目、页面、动作、设计和目标参数，漂移时只补查不一致的证据。交接中分列已确认规则、必须保留的行为、已排除原因和待验证项。保存后先核实草稿；人工发布后按动作分别将 `publication_targets[].expected_saved` 传回 Look 的 `get_design_versions`，内容一致也不能代替实际运行核对。
+
 Look 留下本次定位、设计证据和已知结论，供 Write 或后续排查按需使用。已定位到动作和精确节点时，用 `export_edit_handoff` 默认的 `record_kind="edit_snapshot"` 保存参数快照；只有动作级诊断、尚未定位节点或没有草稿时，可用 `record_kind="diagnosis_only"` 留证。不要求先查明全部原因或提出完整修改方案。工具只读取数据库并写本机文件，不建立编辑会话、不启动 Write、不修改业务。Write 可以独立开始，记录和 `handoff_ref` 都不是前置条件。
 
 ```json

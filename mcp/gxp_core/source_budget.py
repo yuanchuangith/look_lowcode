@@ -6,7 +6,7 @@ from typing import Any
 
 
 PRIORITY_FIELDS = ("status", "errors", "error", "unresolved", "contract_status", "runtime_verified", "index", "repository",
-                   "next_read", "evidence_gaps", "fallback")
+                   "next_read", "evidence_gaps", "fallback", "coverage_status")
 
 
 def bounded_payload(result: dict[str, Any], limit: int) -> dict[str, Any]:
